@@ -6,7 +6,7 @@ toolchain go1.27.4
 
 require (
 	github.com/prometheus/client_golang v1.25.0
-	go.datum.net/compute v0.16.8
+	go.datum.net/compute v0.16.9
 	go.datum.net/network-services-operator v0.34.2
 	go.miloapis.com/billing v0.7.4
 	go.opentelemetry.io/otel/exporters/prometheus v0.69.0
@@ -100,8 +100,8 @@ require (
 	gopkg.in/evanphx/json-patch.v4 v4.13.0 // indirect
 	gopkg.in/inf.v0 v0.9.1 // indirect
 	k8s.io/apiextensions-apiserver v0.37.2 // indirect
-	k8s.io/apiserver v0.37.2 // indirect
-	k8s.io/component-base v0.37.2 // indirect
+	k8s.io/apiserver v0.37.3 // indirect
+	k8s.io/component-base v0.37.3 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
 	k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad // indirect
 	k8s.io/streaming v0.37.3 // indirect
