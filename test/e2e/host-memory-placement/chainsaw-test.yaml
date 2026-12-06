@@ -30,6 +30,38 @@ spec:
               echo "kata nodes without a memory label: $unlabeled" >&2
               exit 1
 
+    - name: the-provider-may-change-only-the-memory-label
+      try:
+        - script:
+            content: |
+              as=system:serviceaccount:kata-provider-system:kata-provider
+              node=$(kubectl get nodes -l katacontainers.io/kata-runtime=true -o jsonpath='{.items[0].metadata.name}')
+              memory=$(kubectl get node "$node" -o jsonpath='{.metadata.labels.kata\.datumapis\.com/memory-mib}')
+              for attempt in $(seq 1 30); do
+                taint=$(kubectl --as="$as" patch node "$node" --type=merge \
+                  -p '{"spec":{"taints":[{"key":"e2e","value":"x","effect":"NoSchedule"}]}}' 2>&1) && taint_ok=1 || taint_ok=0
+                other=$(kubectl --as="$as" label node "$node" e2e-other=x --overwrite 2>&1) && other_ok=1 || other_ok=0
+                if [ "$taint_ok" = 0 ] && [ "$other_ok" = 0 ] &&
+                  echo "$taint" | grep -q kata-provider-node-memory-label-only &&
+                  echo "$other" | grep -q kata-provider-node-memory-label-only; then
+                  break
+                fi
+                kubectl taint node "$node" e2e- >/dev/null 2>&1 || true
+                kubectl label node "$node" e2e-other- >/dev/null 2>&1 || true
+                sleep 2
+              done
+              if [ "$taint_ok" != 0 ] || [ "$other_ok" != 0 ]; then
+                echo "the provider changed a node beyond its memory label: taint=$taint other=$other" >&2
+                kubectl taint node "$node" e2e- >/dev/null 2>&1 || true
+                kubectl label node "$node" e2e-other- >/dev/null 2>&1 || true
+                exit 1
+              fi
+              if ! kubectl --as="$as" label node "$node" "kata.datumapis.com/memory-mib=$memory" --overwrite; then
+                echo "the provider may not set its own memory label" >&2
+                exit 1
+              fi
+              echo "the provider may change only the memory label"
+
     - name: create-instances
       try:
         - apply:
