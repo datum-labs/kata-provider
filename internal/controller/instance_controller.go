@@ -450,11 +450,11 @@ func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *co
 	} else if !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, fmt.Errorf("failed to check instance pod %s for guest network policy: %w", instance.Name, err)
 	} else {
-		largestMiB, err := r.largestHostMiB(ctx)
+		largestMiB, tooLarge, err := r.guestExceedsEveryHost(ctx, guestMiB)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if largestMiB > 0 && guestMiB > largestMiB {
+		if tooLarge {
 			logger.Info("instance is larger than every host", "instance", instance.Name, "guestMiB", guestMiB, "largestHostMiB", largestMiB)
 			return ctrl.Result{RequeueAfter: time.Minute}, r.reportConfigurationError(ctx, instance, guestTooLargeMessage(guestMiB, largestMiB))
 		}

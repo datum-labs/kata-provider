@@ -130,16 +130,28 @@ func allocatableMiB(node *core.Node) int64 {
 	return allocatable.Value() / mebibyte
 }
 
-func (r *InstanceReconciler) largestHostMiB(ctx context.Context) (int64, error) {
+func (r *InstanceReconciler) largestHostMiB(ctx context.Context) (largest int64, everyHostReported bool, err error) {
 	var nodes core.NodeList
 	if err := r.List(ctx, &nodes, client.MatchingLabels(nodeSelectorFor(r.Config))); err != nil {
-		return 0, fmt.Errorf("failed to list instance nodes: %w", err)
+		return 0, false, fmt.Errorf("failed to list instance nodes: %w", err)
 	}
-	var largest int64
+	everyHostReported = true
 	for i := range nodes.Items {
-		largest = max(largest, allocatableMiB(&nodes.Items[i]))
+		allocatable := allocatableMiB(&nodes.Items[i])
+		if allocatable == 0 {
+			everyHostReported = false
+		}
+		largest = max(largest, allocatable)
 	}
-	return largest, nil
+	return largest, everyHostReported, nil
+}
+
+func (r *InstanceReconciler) guestExceedsEveryHost(ctx context.Context, guestMiB int64) (largestMiB int64, tooLarge bool, err error) {
+	largestMiB, everyHostReported, err := r.largestHostMiB(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	return largestMiB, everyHostReported && largestMiB > 0 && guestMiB > largestMiB, nil
 }
 
 func guestTooLargeMessage(guestMiB, largestMiB int64) string {

@@ -273,6 +273,15 @@ func TestReconcile_HostSizeCheck(t *testing.T) {
 			wantPod: true,
 		},
 		{
+			name:  "a host that has not reported memory yet defers the refusal",
+			guest: "16Gi",
+			nodes: []client.Object{
+				kataNode("small", "8Gi", nil),
+				&core.Node{ObjectMeta: metav1.ObjectMeta{Name: "new", Labels: DefaultNodeSelector}},
+			},
+			wantPod: true,
+		},
+		{
 			name:    "no kata hosts at all do not block placement",
 			guest:   "160Gi",
 			wantPod: true,
