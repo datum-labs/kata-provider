@@ -56,11 +56,26 @@ spec:
                 kubectl label node "$node" e2e-other- >/dev/null 2>&1 || true
                 exit 1
               fi
-              if ! kubectl --as="$as" label node "$node" "kata.datumapis.com/memory-mib=$memory" --overwrite; then
-                echo "the provider may not set its own memory label" >&2
+              for message in "$taint" "$other"; do
+                if ! echo "$message" | grep -q kata-provider-node-memory-label-only; then
+                  echo "a write was refused, but not by the node policy: $message" >&2
+                  exit 1
+                fi
+              done
+              if ! kubectl --as="$as" label node "$node" "kata.datumapis.com/memory-mib=$((memory + 1))" --overwrite; then
+                echo "the provider may not change its own memory label" >&2
                 exit 1
               fi
-              echo "the provider may change only the memory label"
+              for attempt in $(seq 1 30); do
+                current=$(kubectl get node "$node" -o jsonpath='{.metadata.labels.kata\.datumapis\.com/memory-mib}')
+                if [ "$current" = "$memory" ]; then
+                  echo "the provider may change only the memory label, and restores it"
+                  exit 0
+                fi
+                sleep 2
+              done
+              echo "the provider left the memory label at $current, want $memory" >&2
+              exit 1
 
     - name: create-instances
       try:
