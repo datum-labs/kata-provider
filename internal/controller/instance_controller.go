@@ -456,7 +456,7 @@ func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *co
 		}
 		if labeled && guestMiB > largestMiB {
 			logger.Info("instance is larger than every host", "instance", instance.Name, "guestMiB", guestMiB, "largestHostMiB", largestMiB)
-			return ctrl.Result{}, r.reportConfigurationError(ctx, instance, guestTooLargeMessage(guestMiB, largestMiB))
+			return ctrl.Result{RequeueAfter: time.Minute}, r.reportConfigurationError(ctx, instance, guestTooLargeMessage(guestMiB, largestMiB))
 		}
 	}
 

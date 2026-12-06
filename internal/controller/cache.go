@@ -9,6 +9,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha "go.datum.net/compute/api/v1alpha"
+
+	"go.datum.net/kata-provider/internal/config"
 )
 
 // CacheOptions scopes the manager's cache to the objects that this provider
@@ -27,7 +29,7 @@ import (
 // Filtering by class rather than by workload shape is also what keeps two
 // providers in one cell from both claiming an instance, or from neither
 // claiming it.
-func CacheOptions() cache.Options {
+func CacheOptions(nodeSelector map[string]string) cache.Options {
 	return cache.Options{
 		ByObject: map[client.Object]cache.ByObject{
 			&computev1alpha.Instance{}: {
@@ -38,6 +40,11 @@ func CacheOptions() cache.Options {
 			// them carries the same memory cost for the same reason.
 			&core.Pod{}: {
 				Label: labels.SelectorFromSet(labels.Set{managedByLabel: managedByValue}),
+			},
+			&core.Node{}: {
+				Label: labels.SelectorFromSet(nodeSelectorFor(&config.KataProvider{
+					DownstreamResourceManagement: config.DownstreamResourceManagementConfig{NodeSelector: nodeSelector},
+				})),
 			},
 		},
 	}

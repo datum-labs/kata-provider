@@ -24,7 +24,7 @@ const otherRuntimeClassName = "unikernel"
 // claimed by both providers, or by neither, is a failure with no symptom in
 // status.
 func TestCacheOptions_ClaimsByRuntimeClass(t *testing.T) {
-	byObject, ok := byObjectFor[*computev1alpha.Instance](CacheOptions())
+	byObject, ok := byObjectFor[*computev1alpha.Instance](CacheOptions(nil))
 	if !ok {
 		// Without a cache selector, the informer lists and stores every
 		// Instance in the cell, whatever an event predicate does afterwards.
@@ -71,7 +71,7 @@ func TestCacheOptions_ClaimsByRuntimeClass(t *testing.T) {
 // created. A cell runs many more Pods than that, and caching all of them costs
 // the memory that has crash-looped a provider here before.
 func TestCacheOptions_ScopesPods(t *testing.T) {
-	byObject, ok := byObjectFor[*core.Pod](CacheOptions())
+	byObject, ok := byObjectFor[*core.Pod](CacheOptions(nil))
 	if !ok {
 		t.Fatal("expected the Pod cache to be scoped")
 	}
@@ -97,6 +97,47 @@ func TestCacheOptions_ScopesPods(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			if got := byObject.Label.Matches(labels.Set(tc.labels)); got != tc.want {
+				t.Errorf("cached = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCacheOptions_ScopesNodes(t *testing.T) {
+	tests := []struct {
+		name     string
+		selector map[string]string
+		labels   map[string]string
+		want     bool
+	}{
+		{
+			name:   "a kata node is cached under the default selector",
+			labels: DefaultNodeSelector,
+			want:   true,
+		},
+		{
+			name: "a plain node is not",
+		},
+		{
+			name:     "a configured selector replaces the default",
+			selector: map[string]string{"compute": "true"},
+			labels:   map[string]string{"compute": "true"},
+			want:     true,
+		},
+		{
+			name:     "a kata node outside a configured selector is not",
+			selector: map[string]string{"compute": "true"},
+			labels:   DefaultNodeSelector,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			byObject, ok := byObjectFor[*core.Node](CacheOptions(tc.selector))
+			if !ok {
+				t.Fatal("expected the Node cache to be scoped")
+			}
 			if got := byObject.Label.Matches(labels.Set(tc.labels)); got != tc.want {
 				t.Errorf("cached = %v, want %v", got, tc.want)
 			}

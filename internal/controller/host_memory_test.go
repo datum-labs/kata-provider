@@ -210,11 +210,15 @@ func TestReconcile_GuestLargerThanEveryHostIsReported(t *testing.T) {
 		}
 	})
 	r, c := newReconciler(t, nil, instance, kataNode("small", "128Gi", map[string]string{HostMemoryLabel: "131072"}))
-	if _, err := r.Reconcile(context.Background(), instanceRequest()); err != nil {
+	result, err := r.Reconcile(context.Background(), instanceRequest())
+	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	if _, ok := getPod(t, c); ok {
 		t.Error("expected no pod for a guest no host can boot")
+	}
+	if result.RequeueAfter == 0 {
+		t.Error("expected a requeue so a larger host can still take the guest")
 	}
 	condition := meta.FindStatusCondition(getInstance(t, c).Status.Conditions, computev1alpha.InstanceProgrammed)
 	if condition == nil || condition.Status != metav1.ConditionFalse ||
