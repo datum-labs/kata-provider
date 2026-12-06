@@ -5,6 +5,7 @@ resources:
   # `make manifests`. Edit the markers, never this file.
   - role.yaml
   - role_binding.yaml
+  - node_label_policy.yaml
   # Metrics endpoint authn/authz protection.
   # More info: https://book.kubebuilder.io/reference/metrics.html
   - metrics_auth_role.yaml

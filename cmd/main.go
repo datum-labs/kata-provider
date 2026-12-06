@@ -114,7 +114,7 @@ func main() {
 		// The cache is scoped to the runtime class that this provider serves.
 		// The scope is a correctness and memory-safety requirement, not an
 		// optimization. For the reasoning, see controller.CacheOptions.
-		Cache:                         controller.CacheOptions(),
+		Cache:                         controller.CacheOptions(serverConfig.DownstreamResourceManagement.NodeSelector),
 		Metrics:                       serverConfig.MetricsServer.Options(ctx, nil),
 		WebhookServer:                 webhook.NewServer(serverConfig.WebhookServer.Options(ctx, nil)),
 		HealthProbeBindAddress:        probeAddr,
@@ -135,6 +135,11 @@ func main() {
 		MemoryRequestPercent: memoryRequestPercent,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "InstanceReconciler")
+		os.Exit(1)
+	}
+
+	if err = (&controller.NodeMemoryReconciler{Config: &serverConfig}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "NodeMemoryReconciler")
 		os.Exit(1)
 	}
 

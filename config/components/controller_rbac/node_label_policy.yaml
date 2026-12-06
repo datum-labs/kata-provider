@@ -1,0 +1,56 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kata-provider-node-memory-label-only
+  labels:
+    app.kubernetes.io/name: kata-provider
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["nodes"]
+  matchConditions:
+    - name: kata-provider-service-account
+      expression: >-
+        request.userInfo.username.startsWith('system:serviceaccount:') &&
+        request.userInfo.username.endsWith(':kata-provider')
+  variables:
+    - name: label
+      expression: "'kata.datumapis.com/memory-mib'"
+    - name: newLabels
+      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
+    - name: oldLabels
+      expression: "has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
+  validations:
+    - expression: >-
+        variables.newLabels.all(k, k == variables.label ||
+        (k in variables.oldLabels && variables.oldLabels[k] == variables.newLabels[k])) &&
+        variables.oldLabels.all(k, k == variables.label || k in variables.newLabels)
+      message: kata-provider may change only the kata.datumapis.com/memory-mib label on a node
+    - expression: >-
+        (has(object.metadata.annotations) ? object.metadata.annotations : {}) ==
+        (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})
+      message: kata-provider may not change node annotations
+    - expression: >-
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []) ==
+        (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []) &&
+        (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
+        (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : [])
+      message: kata-provider may not change node finalizers or owner references
+    - expression: "object.spec == oldObject.spec"
+      message: kata-provider may not change a node's spec, including its taints
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kata-provider-node-memory-label-only
+  labels:
+    app.kubernetes.io/name: kata-provider
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  policyName: kata-provider-node-memory-label-only
+  validationActions: [Deny]
