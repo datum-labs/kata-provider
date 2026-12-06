@@ -420,6 +420,8 @@ func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *co
 	applyPodSecurityContext(&desired.Spec)
 	applyInstanceDNS(&desired.Spec, r.instanceDNS())
 	applyResourceOvercommit(&desired.Spec, r.CPURequestPercent, r.MemoryRequestPercent)
+	guestMiB := guestMemoryMiB(&desired.Spec, guestMemoryOverheadMiB(r.Config))
+	requireHostMemory(&desired.Spec, guestMiB)
 
 	// Pod sysctls are immutable. Replace Pods created before this policy so
 	// Kata creates their guest network namespaces with DAD disabled.
@@ -447,6 +449,15 @@ func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *co
 		}
 	} else if !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, fmt.Errorf("failed to check instance pod %s for guest network policy: %w", instance.Name, err)
+	} else {
+		largestMiB, labeled, err := r.largestHostMiB(ctx)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if labeled && guestMiB > largestMiB {
+			logger.Info("instance is larger than every host", "instance", instance.Name, "guestMiB", guestMiB, "largestHostMiB", largestMiB)
+			return ctrl.Result{}, r.reportConfigurationError(ctx, instance, guestTooLargeMessage(guestMiB, largestMiB))
+		}
 	}
 
 	pod := &core.Pod{
@@ -847,10 +858,7 @@ func (r *InstanceReconciler) runtimeHandler() string {
 }
 
 func (r *InstanceReconciler) nodeSelector() map[string]string {
-	if r.Config != nil && len(r.Config.DownstreamResourceManagement.NodeSelector) > 0 {
-		return r.Config.DownstreamResourceManagement.NodeSelector
-	}
-	return DefaultNodeSelector
+	return nodeSelectorFor(r.Config)
 }
 
 func (r *InstanceReconciler) tolerations() []core.Toleration {

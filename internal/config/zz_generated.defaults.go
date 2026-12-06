@@ -27,6 +27,9 @@ func SetObjectDefaults_KataProvider(in *KataProvider) {
 	if in.DownstreamResourceManagement.RuntimeHandler == "" {
 		in.DownstreamResourceManagement.RuntimeHandler = "kata-clh"
 	}
+	if in.DownstreamResourceManagement.GuestMemoryOverheadMiB == 0 {
+		in.DownstreamResourceManagement.GuestMemoryOverheadMiB = 2048
+	}
 	if in.UsageMetering.Endpoint == "" {
 		in.UsageMetering.Endpoint = "http://billing-usage-collector-vector.billing-system.svc.cluster.local:9880/cloudevents"
 	}

@@ -1,0 +1,81 @@
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: host-memory-placement
+  labels:
+    tier: portable
+spec:
+  description: |
+    Kata boots a guest at the summed memory limits of its containers, while
+    overcommit lets the scheduler see less. The provider labels each Kata node
+    with its total memory and requires a node whose label holds the guest. A
+    guest larger than every node is reported on the Instance and gets no Pod.
+
+  template: true
+
+  steps:
+    - name: kata-nodes-carry-their-memory
+      try:
+        - script:
+            content: |
+              for attempt in $(seq 1 30); do
+                unlabeled=$(kubectl get nodes -l katacontainers.io/kata-runtime=true,'!kata.datumapis.com/memory-mib' -o name)
+                labeled=$(kubectl get nodes -l katacontainers.io/kata-runtime=true,kata.datumapis.com/memory-mib -o name)
+                if [ -z "$unlabeled" ] && [ -n "$labeled" ]; then
+                  echo "every kata node carries its memory"
+                  exit 0
+                fi
+                sleep 2
+              done
+              echo "kata nodes without a memory label: $unlabeled" >&2
+              exit 1
+
+    - name: create-instances
+      try:
+        - apply:
+            file: instances.yaml
+
+    - name: a-fitting-guest-requires-a-node-that-holds-it
+      try:
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: fits
+              spec:
+                affinity:
+                  nodeAffinity:
+                    requiredDuringSchedulingIgnoredDuringExecution:
+                      nodeSelectorTerms:
+                        - matchExpressions:
+                            - key: kata.datumapis.com/memory-mib
+                              operator: Gt
+        - assert:
+            resource:
+              apiVersion: compute.datumapis.com/v1alpha
+              kind: Instance
+              metadata:
+                name: fits
+              status:
+                (conditions[?type == 'Programmed'] | [0]):
+                  status: "True"
+
+    - name: a-guest-larger-than-every-node-is-refused
+      try:
+        - assert:
+            resource:
+              apiVersion: compute.datumapis.com/v1alpha
+              kind: Instance
+              metadata:
+                name: too-large
+              status:
+                (conditions[?type == 'Programmed'] | [0]):
+                  status: "False"
+                  reason: ConfigurationError
+        - error:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: too-large

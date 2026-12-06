@@ -235,6 +235,10 @@ type DownstreamResourceManagementConfig struct {
 	//
 	// +optional
 	InstanceDNS *core.PodDNSConfig `json:"instanceDNS,omitempty"`
+
+	// +optional
+	// +default=2048
+	GuestMemoryOverheadMiB int64 `json:"guestMemoryOverheadMiB,omitempty"`
 }
 
 // Validate reports configuration that would make every instance Pod fail

@@ -138,6 +138,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err = (&controller.NodeMemoryReconciler{Config: &serverConfig}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "NodeMemoryReconciler")
+		os.Exit(1)
+	}
+
 	promExporter, err := prometheusexporter.New(
 		prometheusexporter.WithRegisterer(ctrlmetrics.Registry),
 	)
