@@ -450,11 +450,11 @@ func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *co
 	} else if !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, fmt.Errorf("failed to check instance pod %s for guest network policy: %w", instance.Name, err)
 	} else {
-		largestMiB, labeled, err := r.largestHostMiB(ctx)
+		largestMiB, err := r.largestHostMiB(ctx)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if labeled && guestMiB > largestMiB {
+		if largestMiB > 0 && guestMiB > largestMiB {
 			logger.Info("instance is larger than every host", "instance", instance.Name, "guestMiB", guestMiB, "largestHostMiB", largestMiB)
 			return ctrl.Result{RequeueAfter: time.Minute}, r.reportConfigurationError(ctx, instance, guestTooLargeMessage(guestMiB, largestMiB))
 		}
@@ -524,6 +524,18 @@ func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *co
 	}
 
 	return ctrl.Result{}, nil
+}
+
+const unschedulableMessage = "The instance is waiting for a host with enough free capacity to run it."
+
+func podUnschedulable(pod *core.Pod) bool {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == core.PodScheduled && condition.Status == core.ConditionFalse &&
+			condition.Reason == core.PodReasonUnschedulable {
+			return true
+		}
+	}
+	return false
 }
 
 func hasShellReaper(spec core.PodSpec, image string) bool {
@@ -950,6 +962,9 @@ func (r *InstanceReconciler) syncInstanceStatus(
 			)
 			available.Reason, available.Message = runtimeclass.TranslateWaitingReason(status.State.Waiting.Reason)
 			break
+		}
+		if podUnschedulable(pod) {
+			available.Message = unschedulableMessage
 		}
 		programmed.Message = available.Message
 

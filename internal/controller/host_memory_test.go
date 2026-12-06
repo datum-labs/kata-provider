@@ -22,6 +22,10 @@ import (
 )
 
 func kataNode(name string, memory string, extraLabels map[string]string) *core.Node {
+	return kataNodeWithAllocatable(name, memory, memory, extraLabels)
+}
+
+func kataNodeWithAllocatable(name, capacity, allocatable string, extraLabels map[string]string) *core.Node {
 	nodeLabels := map[string]string{}
 	for key, value := range DefaultNodeSelector {
 		nodeLabels[key] = value
@@ -32,7 +36,8 @@ func kataNode(name string, memory string, extraLabels map[string]string) *core.N
 	return &core.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: nodeLabels},
 		Status: core.NodeStatus{
-			Capacity: core.ResourceList{core.ResourceMemory: resource.MustParse(memory)},
+			Capacity:    core.ResourceList{core.ResourceMemory: resource.MustParse(capacity)},
+			Allocatable: core.ResourceList{core.ResourceMemory: resource.MustParse(allocatable)},
 		},
 	}
 }
@@ -138,9 +143,9 @@ func TestNodeMemoryReconciler(t *testing.T) {
 		wantLabel string
 	}{
 		{
-			name:      "a kata node is labeled with its capacity",
-			node:      kataNode("small", "131428176Ki", nil),
-			wantLabel: "128347",
+			name:      "a kata node is labeled with its allocatable memory, not its capacity",
+			node:      kataNodeWithAllocatable("small", "131428176Ki", "130932560Ki", nil),
+			wantLabel: "127863",
 		},
 		{
 			name:      "a stale label is corrected",
@@ -227,17 +232,82 @@ func TestReconcile_GuestLargerThanEveryHostIsReported(t *testing.T) {
 	}
 }
 
-func TestReconcile_UnlabeledHostsDoNotBlockPlacement(t *testing.T) {
-	instance := newTestInstance(func(instance *computev1alpha.Instance) {
+func instanceWithMemory(memory string) *computev1alpha.Instance {
+	return newTestInstance(func(instance *computev1alpha.Instance) {
 		instance.Spec.Runtime.Sandbox.Containers[0].Resources = &computev1alpha.ContainerResourceRequirements{
-			Limits: core.ResourceList{core.ResourceMemory: resource.MustParse("160Gi")},
+			Limits: core.ResourceList{core.ResourceMemory: resource.MustParse(memory)},
 		}
 	})
-	r, c := newReconciler(t, nil, instance, kataNode("unlabeled", "128Gi", nil))
-	if _, err := r.Reconcile(context.Background(), instanceRequest()); err != nil {
-		t.Fatalf("reconcile: %v", err)
+}
+
+func TestReconcile_HostSizeCheck(t *testing.T) {
+	tests := []struct {
+		name    string
+		guest   string
+		nodes   []client.Object
+		wantPod bool
+	}{
+		{
+			name:  "a partly labeled fleet places a guest that fits the unlabeled host",
+			guest: "16Gi",
+			nodes: []client.Object{
+				kataNode("small", "8Gi", map[string]string{HostMemoryLabel: "8192"}),
+				kataNode("large", "32Gi", nil),
+			},
+			wantPod: true,
+		},
+		{
+			name:  "an unlabeled fleet still refuses a guest no host can hold",
+			guest: "160Gi",
+			nodes: []client.Object{kataNode("unlabeled", "128Gi", nil)},
+		},
+		{
+			name:  "a guest between allocatable and capacity is refused",
+			guest: "62Gi",
+			nodes: []client.Object{kataNodeWithAllocatable("host", "64Gi", "60Gi", nil)},
+		},
+		{
+			name:    "hosts that report no memory do not block placement",
+			guest:   "160Gi",
+			nodes:   []client.Object{&core.Node{ObjectMeta: metav1.ObjectMeta{Name: "new", Labels: DefaultNodeSelector}}},
+			wantPod: true,
+		},
+		{
+			name:    "no kata hosts at all do not block placement",
+			guest:   "160Gi",
+			wantPod: true,
+		},
 	}
-	if _, ok := getPod(t, c); !ok {
-		t.Error("expected a pod while no host is labeled yet")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			objects := append([]client.Object{instanceWithMemory(tc.guest)}, tc.nodes...)
+			r, c := newReconciler(t, nil, objects...)
+			if _, err := r.Reconcile(context.Background(), instanceRequest()); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			if _, ok := getPod(t, c); ok != tc.wantPod {
+				t.Errorf("pod created = %v, want %v", ok, tc.wantPod)
+			}
+		})
+	}
+}
+
+func TestSyncInstanceStatus_UnschedulablePodSaysWhy(t *testing.T) {
+	instance := newTestInstance()
+	r, c := newReconciler(t, nil, instance)
+	pod := &core.Pod{Status: core.PodStatus{
+		Phase: core.PodPending,
+		Conditions: []core.PodCondition{{
+			Type:   core.PodScheduled,
+			Status: core.ConditionFalse,
+			Reason: core.PodReasonUnschedulable,
+		}},
+	}}
+	if err := r.syncInstanceStatus(context.Background(), instance, pod); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	condition := meta.FindStatusCondition(getInstance(t, c).Status.Conditions, computev1alpha.InstanceAvailable)
+	if condition == nil || condition.Message != unschedulableMessage {
+		t.Fatalf("Available = %+v, want message %q", condition, unschedulableMessage)
 	}
 }

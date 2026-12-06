@@ -43,11 +43,11 @@ func (r *NodeMemoryReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, nil
 	}
 
-	capacity := node.Status.Capacity.Memory()
-	if capacity == nil || capacity.IsZero() {
+	allocatable := allocatableMiB(&node)
+	if allocatable == 0 {
 		return ctrl.Result{}, nil
 	}
-	want := strconv.FormatInt(capacity.Value()/mebibyte, 10)
+	want := strconv.FormatInt(allocatable, 10)
 	if node.Labels[HostMemoryLabel] == want {
 		return ctrl.Result{}, nil
 	}
@@ -122,31 +122,29 @@ func requireHostMemory(spec *core.PodSpec, guestMiB int64) {
 	}
 }
 
-func (r *InstanceReconciler) largestHostMiB(ctx context.Context) (int64, bool, error) {
+func allocatableMiB(node *core.Node) int64 {
+	allocatable := node.Status.Allocatable.Memory()
+	if allocatable == nil {
+		return 0
+	}
+	return allocatable.Value() / mebibyte
+}
+
+func (r *InstanceReconciler) largestHostMiB(ctx context.Context) (int64, error) {
 	var nodes core.NodeList
 	if err := r.List(ctx, &nodes, client.MatchingLabels(nodeSelectorFor(r.Config))); err != nil {
-		return 0, false, fmt.Errorf("failed to list instance nodes: %w", err)
+		return 0, fmt.Errorf("failed to list instance nodes: %w", err)
 	}
 	var largest int64
-	labeled := false
-	for _, node := range nodes.Items {
-		value, ok := node.Labels[HostMemoryLabel]
-		if !ok {
-			continue
-		}
-		mib, err := strconv.ParseInt(value, 10, 64)
-		if err != nil {
-			continue
-		}
-		labeled = true
-		largest = max(largest, mib)
+	for i := range nodes.Items {
+		largest = max(largest, allocatableMiB(&nodes.Items[i]))
 	}
-	return largest, labeled, nil
+	return largest, nil
 }
 
 func guestTooLargeMessage(guestMiB, largestMiB int64) string {
 	return fmt.Sprintf(
-		"The instance needs %d MiB of memory, more than the %d MiB of the largest host in its location, so it cannot start. "+
+		"The instance needs %d MiB of memory, more than the %d MiB the largest host in its location can give it, so it cannot start. "+
 			"Lower its containers' memory limits so their sum fits.",
 		guestMiB, largestMiB)
 }
