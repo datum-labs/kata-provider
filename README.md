@@ -282,6 +282,18 @@ each GiB of guest memory the VM has touched, mostly page tables. So 320Mi holds
 for a VM of up to about 28 GiB. A Pod whose limits add up to more can still
 outgrow its host cgroup once its guest fills.
 
+The provider places each instance on a host with room for its VM, and
+estimates the VM as the Pod's limits plus `guestMemoryOverheadMiB`. That
+defaults to 2048, kata-deploy's `default_memory` for `kata-clh`. With this
+installer, set it to the installer's `default_memory` in the provider's
+configuration, beside the `katars` runtime handler:
+
+```yaml
+downstreamResourceManagement:
+  runtimeHandler: katars
+  guestMemoryOverheadMiB: 192
+```
+
 ## Running locally
 
 ```bash

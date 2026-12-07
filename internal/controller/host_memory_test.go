@@ -61,9 +61,9 @@ func TestGuestMemoryMiB(t *testing.T) {
 			want:     4096 + 2048,
 		},
 		{
-			name:     "a d1-standard-2 guest at the default overhead",
+			name:     "a d1-standard-2 guest under the runtime-rs installer",
 			spec:     core.PodSpec{Containers: []core.Container{{Resources: limits("2Gi")}}},
-			overhead: defaultGuestMemoryOverheadMiB,
+			overhead: 192,
 			want:     2240,
 		},
 		{
@@ -111,17 +111,25 @@ func TestGuestMemoryOverheadMiB(t *testing.T) {
 	}
 }
 
-func TestDefaultOverheadMatchesInstallerDefaultMemory(t *testing.T) {
+func TestReadmeOverheadMatchesInstallerDefaultMemory(t *testing.T) {
 	installer, err := os.ReadFile("../../config/overlays/runtime-rs-installer/configuration.toml")
 	if err != nil {
 		t.Fatalf("read installer configuration: %v", err)
 	}
-	match := regexp.MustCompile(`(?m)^default_memory\s*=\s*(\d+)`).FindSubmatch(installer)
-	if match == nil {
+	defaultMemory := regexp.MustCompile(`(?m)^default_memory\s*=\s*(\d+)`).FindSubmatch(installer)
+	if defaultMemory == nil {
 		t.Fatal("installer configuration sets no default_memory")
 	}
-	if got := strconv.FormatInt(defaultGuestMemoryOverheadMiB, 10); got != string(match[1]) {
-		t.Errorf("defaultGuestMemoryOverheadMiB = %s, installer default_memory = %s", got, match[1])
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatalf("read README: %v", err)
+	}
+	documented := regexp.MustCompile(`(?m)^\s*guestMemoryOverheadMiB:\s*(\d+)`).FindSubmatch(readme)
+	if documented == nil {
+		t.Fatal("README documents no guestMemoryOverheadMiB for the runtime-rs installer")
+	}
+	if string(documented[1]) != string(defaultMemory[1]) {
+		t.Errorf("README guestMemoryOverheadMiB = %s, installer default_memory = %s", documented[1], defaultMemory[1])
 	}
 }
 
