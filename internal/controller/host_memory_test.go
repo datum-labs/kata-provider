@@ -61,6 +61,12 @@ func TestGuestMemoryMiB(t *testing.T) {
 			want:     4096 + 2048,
 		},
 		{
+			name:     "a d1-standard-2 guest at the default overhead",
+			spec:     core.PodSpec{Containers: []core.Container{{Resources: limits("2Gi")}}},
+			overhead: defaultGuestMemoryOverheadMiB,
+			want:     2240,
+		},
+		{
 			name: "five containers sum",
 			spec: core.PodSpec{Containers: []core.Container{
 				{Resources: limits("32Gi")}, {Resources: limits("32Gi")}, {Resources: limits("32Gi")},
