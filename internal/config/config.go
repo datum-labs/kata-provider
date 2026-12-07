@@ -237,7 +237,7 @@ type DownstreamResourceManagementConfig struct {
 	InstanceDNS *core.PodDNSConfig `json:"instanceDNS,omitempty"`
 
 	// +optional
-	// +default=2048
+	// +default=192
 	GuestMemoryOverheadMiB int64 `json:"guestMemoryOverheadMiB,omitempty"`
 }
 

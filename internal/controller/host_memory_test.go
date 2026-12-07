@@ -4,6 +4,8 @@ package controller
 
 import (
 	"context"
+	"os"
+	"regexp"
 	"strconv"
 	"testing"
 
@@ -100,6 +102,20 @@ func TestGuestMemoryOverheadMiB(t *testing.T) {
 	cfg.DownstreamResourceManagement.GuestMemoryOverheadMiB = 256
 	if got := guestMemoryOverheadMiB(cfg); got != 256 {
 		t.Errorf("configured = %d, want 256", got)
+	}
+}
+
+func TestDefaultOverheadMatchesInstallerDefaultMemory(t *testing.T) {
+	installer, err := os.ReadFile("../../config/overlays/runtime-rs-installer/configuration.toml")
+	if err != nil {
+		t.Fatalf("read installer configuration: %v", err)
+	}
+	match := regexp.MustCompile(`(?m)^default_memory\s*=\s*(\d+)`).FindSubmatch(installer)
+	if match == nil {
+		t.Fatal("installer configuration sets no default_memory")
+	}
+	if got := strconv.FormatInt(defaultGuestMemoryOverheadMiB, 10); got != string(match[1]) {
+		t.Errorf("defaultGuestMemoryOverheadMiB = %s, installer default_memory = %s", got, match[1])
 	}
 }
 

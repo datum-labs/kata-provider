@@ -19,7 +19,7 @@ import (
 const (
 	HostMemoryLabel = "kata.datumapis.com/memory-mib"
 
-	defaultGuestMemoryOverheadMiB = 2048
+	defaultGuestMemoryOverheadMiB = 192
 	mebibyte                      = 1024 * 1024
 )
 
