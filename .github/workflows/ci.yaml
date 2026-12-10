@@ -96,7 +96,7 @@ jobs:
       # and v2.15.0 is built with Go 1.27.
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.15.0
+          version: v2.16.0
 
   # Every overlay has to be deployable, so this job renders each overlay on its
   # own.
