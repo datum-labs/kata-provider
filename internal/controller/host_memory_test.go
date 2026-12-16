@@ -241,7 +241,10 @@ func TestReconcile_PodRequiresAHostThatHoldsTheGuest(t *testing.T) {
 func TestReconcile_GuestLargerThanEveryHostIsReported(t *testing.T) {
 	instance := newTestInstance(func(instance *computev1alpha.Instance) {
 		instance.Spec.Runtime.Sandbox.Containers[0].Resources = &computev1alpha.ContainerResourceRequirements{
-			Limits: core.ResourceList{core.ResourceMemory: resource.MustParse("160Gi")},
+			Limits: core.ResourceList{
+				core.ResourceCPU:    resource.MustParse("1"),
+				core.ResourceMemory: resource.MustParse("160Gi"),
+			},
 		}
 	})
 	r, c := newReconciler(t, nil, instance, kataNode("small", "128Gi", map[string]string{HostMemoryLabel: "131072"}))
@@ -265,7 +268,10 @@ func TestReconcile_GuestLargerThanEveryHostIsReported(t *testing.T) {
 func instanceWithMemory(memory string) *computev1alpha.Instance {
 	return newTestInstance(func(instance *computev1alpha.Instance) {
 		instance.Spec.Runtime.Sandbox.Containers[0].Resources = &computev1alpha.ContainerResourceRequirements{
-			Limits: core.ResourceList{core.ResourceMemory: resource.MustParse(memory)},
+			Limits: core.ResourceList{
+				core.ResourceCPU:    resource.MustParse("1"),
+				core.ResourceMemory: resource.MustParse(memory),
+			},
 		}
 	})
 }
