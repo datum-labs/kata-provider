@@ -3,10 +3,16 @@
 package controller
 
 import (
+	"context"
 	"fmt"
+	"time"
 
 	core "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	computev1alpha "go.datum.net/compute/api/v1alpha"
 )
@@ -159,4 +165,52 @@ func applyInstanceBudget(spec *core.PodSpec, instance *computev1alpha.Instance, 
 			res.Requests = nil
 		}
 	}
+}
+
+const (
+	podLevelResourcesUnsupportedMessage = "The instance cannot start because its location cannot size instances yet. " +
+		"The location's Kubernetes API server must have Pod-level resources (the PodLevelResources feature gate) enabled."
+
+	// podLevelResourcesRetry spaces out attempts to create sized Pods once the
+	// API server has dropped Pod-level resources from one. The feature gate is
+	// cluster-wide, so every instance waits rather than each probing on its
+	// own.
+	podLevelResourcesRetry = time.Minute
+)
+
+func hasPodLevelLimits(pod *core.Pod) bool {
+	if pod.Spec.Resources == nil {
+		return false
+	}
+	_, hasCPU := pod.Spec.Resources.Limits[core.ResourceCPU]
+	_, hasMemory := pod.Spec.Resources.Limits[core.ResourceMemory]
+	return hasCPU && hasMemory
+}
+
+// podLevelResourcesBackoff reports how long to wait before creating another
+// sized Pod.
+func (r *InstanceReconciler) podLevelResourcesBackoff() time.Duration {
+	droppedAt := r.podLevelResourcesDroppedAt.Load()
+	if droppedAt == 0 {
+		return 0
+	}
+	return time.Until(time.Unix(0, droppedAt).Add(podLevelResourcesRetry))
+}
+
+// rejectUnsizedPod handles an API server that dropped the Pod-level resources
+// from a Pod just created, as one with the PodLevelResources feature gate off
+// does without an error. Such a Pod would boot a guest of Kata's default size
+// with no limits, and usage could not bill it, so it is removed before it
+// runs. The cell needs an operator, not a customer change, so the condition
+// says so.
+func (r *InstanceReconciler) rejectUnsizedPod(ctx context.Context, instance *computev1alpha.Instance, pod *core.Pod) (ctrl.Result, error) {
+	log.FromContext(ctx).Info("API server dropped the Pod-level resources that size the instance; is PodLevelResources enabled?",
+		"instance", instance.Name, "pod", pod.Name)
+	r.podLevelResourcesDroppedAt.Store(time.Now().UnixNano())
+
+	unsized := &core.Pod{ObjectMeta: metav1.ObjectMeta{Name: pod.Name, Namespace: pod.Namespace}}
+	if err := r.Delete(ctx, unsized); err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, fmt.Errorf("failed to delete unsized pod %s: %w", pod.Name, err)
+	}
+	return ctrl.Result{RequeueAfter: podLevelResourcesRetry}, r.reportConfigurationError(ctx, instance, podLevelResourcesUnsupportedMessage)
 }

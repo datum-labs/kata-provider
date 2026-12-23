@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	core "k8s.io/api/core/v1"
@@ -129,6 +130,10 @@ type InstanceReconciler struct {
 	// percentage of limits. Zero means 100: no overcommit.
 	CPURequestPercent    int
 	MemoryRequestPercent int
+
+	// podLevelResourcesDroppedAt is when, in Unix nanoseconds, the API server
+	// last dropped the Pod-level resources from a Pod this reconciler created.
+	podLevelResourcesDroppedAt atomic.Int64
 }
 
 func (r *InstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -363,7 +368,19 @@ func (r *InstanceReconciler) instanceTypeResources(ctx context.Context, itName s
 	return cpu, memory, false, nil
 }
 
-func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *computev1alpha.Instance) (ctrl.Result, error) {
+// instancePod is the Pod an instance runs as, shaped for this cell.
+type instancePod struct {
+	pod *core.Pod
+	// sized reports whether the Pod carries the instance's budget as
+	// Pod-level limits.
+	sized    bool
+	guestMiB int64
+}
+
+// planInstancePod builds and sizes the Pod for instance. A nil plan with a nil
+// error means the instance cannot run as configured, and that has been
+// reported on it.
+func (r *InstanceReconciler) planInstancePod(ctx context.Context, instance *computev1alpha.Instance) (*instancePod, error) {
 	logger := log.FromContext(ctx)
 
 	budget, err := r.resolveInstanceBudget(ctx, instance)
@@ -372,9 +389,9 @@ func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *co
 		if errors.As(err, &allocation) {
 			message := "The instance cannot start as configured. " + asSentence(allocation.Error()) +
 				" Adjust container limits or select an instance type that fits all containers."
-			return ctrl.Result{}, r.reportConfigurationError(ctx, instance, message)
+			return nil, r.reportConfigurationError(ctx, instance, message)
 		}
-		return ctrl.Result{}, fmt.Errorf("failed to size instance %s against the instance type catalog: %w", instance.Name, err)
+		return nil, fmt.Errorf("failed to size instance %s against the instance type catalog: %w", instance.Name, err)
 	}
 
 	desired, err := instancepod.BuildPod(instance, r.podOptions(instance))
@@ -383,9 +400,9 @@ func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *co
 		// changes the instance spec, which triggers reconciliation again.
 		if message, refused := buildRefusalMessage(instance, err); refused {
 			logger.Info("instance configuration refused by its runtime class", "instance", instance.Name, "reason", err.Error())
-			return ctrl.Result{}, r.reportConfigurationError(ctx, instance, message)
+			return nil, r.reportConfigurationError(ctx, instance, message)
 		}
-		return ctrl.Result{}, fmt.Errorf("failed to build pod for instance %s: %w", instance.Name, err)
+		return nil, fmt.Errorf("failed to build pod for instance %s: %w", instance.Name, err)
 	}
 
 	// The RuntimeClass name is what makes the instance Kata-isolated. The Pod
@@ -402,6 +419,17 @@ func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *co
 	guestMiB := guestMemoryMiB(&desired.Spec, guestMemoryOverheadMiB(r.Config))
 	requireHostMemory(&desired.Spec, guestMiB)
 
+	return &instancePod{pod: desired, sized: budget != nil, guestMiB: guestMiB}, nil
+}
+
+// admitPod decides whether the planned Pod may be created or kept. It replaces
+// an existing Pod that predates a policy it cannot gain in place, and holds
+// back a new Pod that no host, or no API server, in the cell can size. stop
+// reports that the reconcile ends with result.
+func (r *InstanceReconciler) admitPod(ctx context.Context, instance *computev1alpha.Instance, plan *instancePod) (result ctrl.Result, stop bool, err error) {
+	logger := log.FromContext(ctx)
+	desired, guestMiB := plan.pod, plan.guestMiB
+
 	// Pod sysctls are immutable. Replace Pods created before this policy so
 	// Kata creates their guest network namespaces with DAD disabled.
 	var existing core.Pod
@@ -413,30 +441,50 @@ func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *co
 			existing.Labels[managedByLabel] == managedByValue && !hasShellReaper(existing.Spec, r.Config.DownstreamResourceManagement.ShellReaperImage) {
 			if existing.DeletionTimestamp.IsZero() {
 				if err := r.Delete(ctx, &existing); err != nil && !apierrors.IsNotFound(err) {
-					return ctrl.Result{}, fmt.Errorf("failed to replace instance pod %s for shell reaper: %w", existing.Name, err)
+					return ctrl.Result{}, true, fmt.Errorf("failed to replace instance pod %s for shell reaper: %w", existing.Name, err)
 				}
 			}
-			return ctrl.Result{RequeueAfter: time.Second}, nil
+			return ctrl.Result{RequeueAfter: time.Second}, true, nil
 		}
 		if existing.Labels[managedByLabel] == managedByValue && !hasGuestDADSysctls(existing.Spec.SecurityContext) {
 			if existing.DeletionTimestamp.IsZero() {
 				if err := r.Delete(ctx, &existing); err != nil && !apierrors.IsNotFound(err) {
-					return ctrl.Result{}, fmt.Errorf("failed to replace instance pod %s for guest network policy: %w", existing.Name, err)
+					return ctrl.Result{}, true, fmt.Errorf("failed to replace instance pod %s for guest network policy: %w", existing.Name, err)
 				}
 			}
-			return ctrl.Result{RequeueAfter: time.Second}, nil
+			return ctrl.Result{RequeueAfter: time.Second}, true, nil
 		}
 	} else if !apierrors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("failed to check instance pod %s for guest network policy: %w", instance.Name, err)
+		return ctrl.Result{}, true, fmt.Errorf("failed to check instance pod %s for guest network policy: %w", instance.Name, err)
 	} else {
+		if plan.sized {
+			if wait := r.podLevelResourcesBackoff(); wait > 0 {
+				return ctrl.Result{RequeueAfter: wait}, true, r.reportConfigurationError(ctx, instance, podLevelResourcesUnsupportedMessage)
+			}
+		}
 		largestMiB, tooLarge, err := r.guestExceedsEveryHost(ctx, guestMiB)
 		if err != nil {
-			return ctrl.Result{}, err
+			return ctrl.Result{}, true, err
 		}
 		if tooLarge {
 			logger.Info("instance is larger than every host", "instance", instance.Name, "guestMiB", guestMiB, "largestHostMiB", largestMiB)
-			return ctrl.Result{RequeueAfter: time.Minute}, r.reportConfigurationError(ctx, instance, guestTooLargeMessage(guestMiB, largestMiB))
+			return ctrl.Result{RequeueAfter: time.Minute}, true, r.reportConfigurationError(ctx, instance, guestTooLargeMessage(guestMiB, largestMiB))
 		}
+	}
+
+	return ctrl.Result{}, false, nil
+}
+
+func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *computev1alpha.Instance) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+
+	plan, err := r.planInstancePod(ctx, instance)
+	if plan == nil || err != nil {
+		return ctrl.Result{}, err
+	}
+	desired := plan.pod
+	if result, stop, err := r.admitPod(ctx, instance, plan); stop || err != nil {
+		return result, err
 	}
 
 	pod := &core.Pod{
@@ -486,6 +534,9 @@ func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *co
 			return ctrl.Result{}, r.reportDeclined(ctx, instance, err)
 		}
 		return ctrl.Result{}, fmt.Errorf("failed to create/update pod for instance %s: %w", instance.Name, err)
+	}
+	if result == controllerutil.OperationResultCreated && plan.sized && !hasPodLevelLimits(pod) {
+		return r.rejectUnsizedPod(ctx, instance, pod)
 	}
 
 	logger.Info("reconciled instance",
@@ -615,19 +666,34 @@ func overcommitRequests(res *core.ResourceRequirements, cpuPercent, memoryPercen
 	}
 }
 
-// fitContainerRequests keeps the containers' requests for name within the
-// Pod's, which the API server requires. Containers with their own limits can
-// ask for more than the Pod in total, for example when each request rounds up
-// or overcommit lowers only the Pod's. The Pod's request is what the
-// scheduler reserves and what the overcommit setting governs, so the container
-// requests are trimmed, in list order, rather than the Pod's raised. Inside
-// the guest a container request only weights containers against one another,
-// so trimming it never takes resources from the instance.
+// fitContainerRequests keeps the Pod's request for name at least what the API
+// server requires of it: the sum of the containers' requests and the largest
+// init container's request.
+//
+// Containers with their own limits can ask for more than the Pod in total,
+// for example when each request rounds up or overcommit lowers only the
+// Pod's. The Pod's request is what the scheduler reserves and what the
+// overcommit setting governs, so the container requests are trimmed, in list
+// order, rather than the Pod's raised. Inside the guest a container request
+// only weights containers against one another, so trimming it never takes
+// resources from the instance.
+//
+// An init container's request is fixed by the Pod builder, as for the shell
+// helper, and trimming it could starve the init container. The Pod's request
+// is raised to it instead, though never above the Pod's limit.
 func fitContainerRequests(spec *core.PodSpec, name core.ResourceName) {
 	podRequest, ok := spec.Resources.Requests[name]
 	if !ok {
 		return
 	}
+	if floor, ok := largestInitRequest(spec.InitContainers, name); ok && floor.Cmp(podRequest) > 0 {
+		podRequest = floor
+		if limit, ok := spec.Resources.Limits[name]; ok && podRequest.Cmp(limit) > 0 {
+			podRequest = limit.DeepCopy()
+		}
+		spec.Resources.Requests[name] = podRequest
+	}
+
 	remaining := podRequest.DeepCopy()
 	for i := range spec.Containers {
 		res := &spec.Containers[i].Resources
@@ -641,6 +707,24 @@ func fitContainerRequests(spec *core.PodSpec, name core.ResourceName) {
 		}
 		remaining.Sub(request)
 	}
+}
+
+// largestInitRequest returns the largest request for name among the init
+// containers, counting a missing request as the limit the API server defaults
+// it to.
+func largestInitRequest(containers []core.Container, name core.ResourceName) (resource.Quantity, bool) {
+	var largest resource.Quantity
+	found := false
+	for _, container := range containers {
+		request, ok := container.Resources.Requests[name]
+		if !ok {
+			request, ok = container.Resources.Limits[name]
+		}
+		if ok && (!found || request.Cmp(largest) > 0) {
+			largest, found = request.DeepCopy(), true
+		}
+	}
+	return largest, found
 }
 
 func overcommits(percent int) bool {

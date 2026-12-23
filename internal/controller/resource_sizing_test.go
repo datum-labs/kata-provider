@@ -17,6 +17,8 @@ import (
 
 	computev1alpha "go.datum.net/compute/api/v1alpha"
 	"go.datum.net/compute/pkg/instancetype"
+
+	"go.datum.net/kata-provider/internal/config"
 )
 
 // videoInstanceType is a project-published InstanceType shaped like the one
@@ -101,6 +103,19 @@ func assertPodResourcesAdmissible(t *testing.T, spec *core.PodSpec) {
 		}
 		if hasRequest && requests.Cmp(podRequest) > 0 {
 			t.Errorf("container %s requests total %s, more than the Pod request %s", name, requests.String(), podRequest.String())
+		}
+		for _, container := range spec.InitContainers {
+			limit, ok := container.Resources.Limits[name]
+			if ok && hasLimit && limit.Cmp(podLimit) > 0 {
+				t.Errorf("init container %s %s limit %s exceeds the Pod limit %s", container.Name, name, limit.String(), podLimit.String())
+			}
+			request, ok := container.Resources.Requests[name]
+			if !ok {
+				request, ok = container.Resources.Limits[name]
+			}
+			if ok && hasRequest && request.Cmp(podRequest) > 0 {
+				t.Errorf("init container %s %s request %s exceeds the Pod request %s", container.Name, name, request.String(), podRequest.String())
+			}
 		}
 	}
 }
@@ -358,9 +373,13 @@ func TestApplyResourceOvercommit(t *testing.T) {
 	podLevel := func(cpu, memory string) *core.ResourceRequirements {
 		return &core.ResourceRequirements{Limits: core.ResourceList{core.ResourceCPU: resource.MustParse(cpu), core.ResourceMemory: resource.MustParse(memory)}}
 	}
+	shellHelper := core.Container{Name: "datum-shell-install", Resources: limits("10m", "64Mi")}
 	tests := []struct {
-		name                      string
-		spec                      core.PodSpec
+		name string
+		spec core.PodSpec
+		// inadmissible marks a Pod the API server refuses whatever its
+		// requests, which the test only checks for its requests.
+		inadmissible              bool
 		cpuPercent, memoryPercent int
 		wantPodCPU, wantPodMemory string
 		wantContainerCPU          []string
@@ -394,6 +413,29 @@ func TestApplyResourceOvercommit(t *testing.T) {
 			wantPodCPU: "100m", wantPodMemory: "3Gi",
 			wantContainerCPU: []string{"34m", "34m", "32m"},
 		},
+		{
+			name: "the Pod request covers the largest init container",
+			spec: core.PodSpec{
+				Resources:      podLevel("50m", "128Mi"),
+				InitContainers: []core.Container{shellHelper},
+				Containers:     []core.Container{{Name: "a"}},
+			},
+			cpuPercent: 10,
+			wantPodCPU: "10m", wantPodMemory: "128Mi",
+			wantContainerCPU: []string{""},
+		},
+		{
+			name: "the init container floor never exceeds the Pod limit",
+			spec: core.PodSpec{
+				Resources:      podLevel("5m", "128Mi"),
+				InitContainers: []core.Container{shellHelper},
+				Containers:     []core.Container{{Name: "a"}},
+			},
+			cpuPercent:   10,
+			inadmissible: true,
+			wantPodCPU:   "5m", wantPodMemory: "128Mi",
+			wantContainerCPU: []string{""},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -412,7 +454,9 @@ func TestApplyResourceOvercommit(t *testing.T) {
 					t.Errorf("container %d CPU request = %s, want %s", i, request.String(), want)
 				}
 			}
-			assertPodResourcesAdmissible(t, &tt.spec)
+			if !tt.inadmissible {
+				assertPodResourcesAdmissible(t, &tt.spec)
+			}
 		})
 	}
 }
@@ -474,5 +518,92 @@ func TestReconcile_ExistingSplitPodIsNotResized(t *testing.T) {
 	}
 	if !reflect.DeepEqual(pod.Spec.Containers, before.Containers) || pod.Spec.Resources != nil {
 		t.Errorf("existing Pod resources changed: Pod-level %+v, containers %+v", pod.Spec.Resources, pod.Spec.Containers)
+	}
+}
+
+// The shell helper init container requests 10m of CPU, more than a small
+// instance's overcommitted Pod request.
+func TestReconcile_SmallInstanceRequestCoversTheShellHelper(t *testing.T) {
+	instance := newTestInstance(func(i *computev1alpha.Instance) {
+		i.Spec.Runtime.Resources.InstanceType = ""
+		i.Spec.Runtime.Sandbox.Containers = []computev1alpha.SandboxContainer{sizingContainer("app", "50m", "128Mi")}
+	})
+	cfg := &config.KataProvider{}
+	cfg.DownstreamResourceManagement.ShellReaperImage = "ghcr.io/datum-cloud/compute@sha256:" + strings.Repeat("a", 64)
+	r, c := newReconciler(t, cfg, instance)
+	r.CPURequestPercent = 10
+	if _, err := r.Reconcile(context.Background(), instanceRequest()); err != nil {
+		t.Fatal(err)
+	}
+	pod, found := getPod(t, c)
+	if !found || len(pod.Spec.InitContainers) == 0 {
+		t.Fatal("expected a Pod with the shell helper")
+	}
+	assertLimitEqual(t, pod.Spec.Resources.Requests, core.ResourceCPU, resource.MustParse("10m"))
+	assertPodResourcesAdmissible(t, &pod.Spec)
+}
+
+// dropPodLevelResources fakes an API server with the PodLevelResources
+// feature gate off, which drops the field from a Pod it creates.
+func dropPodLevelResources(creates *int) interceptor.Funcs {
+	return interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if pod, ok := obj.(*core.Pod); ok {
+				*creates++
+				pod.Spec.Resources = nil
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	}
+}
+
+func TestReconcile_DroppedPodLevelResourcesStopTheInstance(t *testing.T) {
+	instance := newTestInstance(func(i *computev1alpha.Instance) {
+		i.Spec.Runtime.Resources.InstanceType = videoInstanceType
+		i.Spec.Runtime.Sandbox.Containers = videoContainers(nil)
+	})
+	var creates int
+	r, c := newInterceptedReconciler(t, nil, dropPodLevelResources(&creates), instance, publishedVideoInstanceType())
+
+	result, err := r.Reconcile(context.Background(), instanceRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RequeueAfter <= 0 {
+		t.Error("expected a requeue so the instance starts once the cell is fixed")
+	}
+	if _, found := getPod(t, c); found {
+		t.Fatal("an unsized Pod was left running")
+	}
+	for _, conditionType := range []string{computev1alpha.InstanceProgrammed, computev1alpha.InstanceAvailable} {
+		condition := apimeta.FindStatusCondition(getInstance(t, c).Status.Conditions, conditionType)
+		if condition == nil || condition.Status != metav1.ConditionFalse ||
+			condition.Reason != computev1alpha.InstanceProgrammedReasonConfigurationError ||
+			condition.Message != podLevelResourcesUnsupportedMessage {
+			t.Fatalf("%s = %+v, want a ConfigurationError naming Pod-level resources", conditionType, condition)
+		}
+	}
+
+	// The Pod's deletion re-triggers the reconcile. It must not create another
+	// Pod for the API server to strip.
+	if result, err := r.Reconcile(context.Background(), instanceRequest()); err != nil || result.RequeueAfter <= 0 {
+		t.Fatalf("second reconcile: result=%v error=%v, want a requeue", result, err)
+	}
+	if creates != 1 {
+		t.Errorf("created %d Pods, want 1 while the cell drops Pod-level resources", creates)
+	}
+}
+
+func TestReconcile_DroppedPodLevelResourcesSpareUnsizedInstances(t *testing.T) {
+	instance := newTestInstance(func(i *computev1alpha.Instance) {
+		i.Spec.Runtime.Resources.InstanceType = ""
+	})
+	var creates int
+	r, c := newInterceptedReconciler(t, nil, dropPodLevelResources(&creates), instance)
+	if _, err := r.Reconcile(context.Background(), instanceRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := getPod(t, c); !found {
+		t.Fatal("an instance sized per container needs no Pod-level resources")
 	}
 }
