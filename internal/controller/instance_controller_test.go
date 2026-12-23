@@ -327,7 +327,7 @@ func TestReconcile_SizingComesFromTheCatalog(t *testing.T) {
 		t.Fatalf("instance type %q is not in the catalog", instancetype.D1Standard2)
 	}
 
-	limits := pod.Spec.Containers[0].Resources.Limits
+	limits := podLimits(t, pod)
 	wantCPU := resource.NewMilliQuantity(sizing.CPUMillicores, resource.DecimalSI)
 	wantMemory := resource.NewQuantity(sizing.MemoryMiB*1024*1024, resource.BinarySI)
 
@@ -357,12 +357,13 @@ func publishedInstanceType() *computev1alpha.InstanceType {
 	}
 }
 
+// podLimits returns the Pod-level limits, which size the instance's guest.
 func podLimits(t *testing.T, pod *core.Pod) core.ResourceList {
 	t.Helper()
-	if len(pod.Spec.Containers) == 0 {
-		t.Fatal("expected the pod to carry a container")
+	if pod.Spec.Resources == nil {
+		t.Fatal("expected the pod to carry Pod-level resources")
 	}
-	return pod.Spec.Containers[0].Resources.Limits
+	return pod.Spec.Resources.Limits
 }
 
 func assertLimitEqual(t *testing.T, limits core.ResourceList, name core.ResourceName, want resource.Quantity) {
@@ -429,12 +430,13 @@ func TestReconcile_LegacyInstanceTypeNameResolves(t *testing.T) {
 	assertLimitEqual(t, limits, core.ResourceMemory, resource.MustParse("1Gi"))
 }
 
-// TestReconcile_ExplicitCustomerLimitsWinOverPublishedType checks the boundary
-// that keeps a published InstanceType object from overriding what the customer
-// pinned: a container limit set on the Instance always wins, no matter what the
-// catalog says. Overwriting it would bill the customer for a footprint they
-// never asked for.
-func TestReconcile_ExplicitCustomerLimitsWinOverPublishedType(t *testing.T) {
+// TestReconcile_ExplicitCustomerLimitsCapOnlyTheirContainer checks that a
+// container limit set on the Instance caps that container and leaves the
+// instance at the size of its published InstanceType, which is what quota
+// claimed. Overwriting the limit would give the container more than the
+// customer asked for; shrinking the guest to it would bill for capacity the
+// instance never had.
+func TestReconcile_ExplicitCustomerLimitsCapOnlyTheirContainer(t *testing.T) {
 	instance := newTestInstance(func(i *computev1alpha.Instance) {
 		i.Spec.Runtime.Sandbox.Containers[0].Resources = &computev1alpha.ContainerResourceRequirements{
 			Limits: core.ResourceList{
@@ -458,8 +460,11 @@ func TestReconcile_ExplicitCustomerLimitsWinOverPublishedType(t *testing.T) {
 	}
 
 	limits := podLimits(t, pod)
-	assertLimitEqual(t, limits, core.ResourceCPU, resource.MustParse("1"))
-	assertLimitEqual(t, limits, core.ResourceMemory, resource.MustParse("512Mi"))
+	assertLimitEqual(t, limits, core.ResourceCPU, resource.MustParse("2"))
+	assertLimitEqual(t, limits, core.ResourceMemory, resource.MustParse("1Gi"))
+	containerLimits := pod.Spec.Containers[0].Resources.Limits
+	assertLimitEqual(t, containerLimits, core.ResourceCPU, resource.MustParse("1"))
+	assertLimitEqual(t, containerLimits, core.ResourceMemory, resource.MustParse("512Mi"))
 }
 
 // TestReconcile_InstanceTypeReadFailureFailsTheReconcile checks that a transient

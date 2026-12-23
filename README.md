@@ -196,8 +196,9 @@ samples. Customer metrics expose the container name as `instance_container`.
 ## Usage metering
 
 The usage controller bills each instance for the time its containers actually
-run, at the instance size held in the container limits (not the overcommitted
-requests). Each window becomes two billing CloudEvents,
+run, at the instance size held in the Pod-level limits (not the overcommitted
+requests). Pods created without Pod-level resources are billed at their largest
+container's limits. Each window becomes two billing CloudEvents,
 `compute.datumapis.com/instance/milli-cpu-seconds` (millicore-seconds) and
 `compute.datumapis.com/instance/memory-seconds` (byte-seconds), tagged
 `runtime_class=general-purpose` and attributed to the project decoded from
@@ -265,11 +266,15 @@ register a runtime handler that names it, which on Talos is a machine
 configuration change and a node reboot, and a `RuntimeClass` has to point at
 that handler. Until both exist the installed files are inert.
 
-That `RuntimeClass` also has to reserve memory for the VM. The shim sizes each
-VM as the Pod's memory limits plus `default_memory`, 192 MiB of room for the
-guest kernel and agent. Guest RAM is shared memory on the host, so every page
-the guest touches is charged to the Pod's host cgroup, and nothing gives it
-back. That cgroup's limit is the Pod's limits plus the `RuntimeClass`
+That `RuntimeClass` also has to reserve memory for the VM. The provider sets
+the instance's size as Pod-level limits (`spec.resources`), which needs the
+`PodLevelResources` feature gate. A container gets a limit of its own only when
+the customer set one, so every other container can use the whole instance. The
+shim sizes each VM as the Pod-level limits plus `default_memory`, 192 MiB of
+room for the guest kernel and agent. A Pod without Pod-level limits gets the
+sum of its container limits instead. Guest RAM is shared memory on the host, so
+every page the guest touches is charged to the Pod's host cgroup, and nothing
+gives it back. That cgroup's limit is the Pod's limits plus the `RuntimeClass`
 `overhead.podFixed`, so `podFixed` must cover `default_memory` plus the shim,
 virtiofsd, Cloud Hypervisor and their kernel memory, which grow with the VM.
 `config/components/katars_runtimeclass` sets 320Mi. With too little, a guest
@@ -279,11 +284,11 @@ processes.
 
 The host-side part is about 20 MiB for a 2 GiB VM and grows by about 4 MiB for
 each GiB of guest memory the VM has touched, mostly page tables. So 320Mi holds
-for a VM of up to about 28 GiB. A Pod whose limits add up to more can still
+for a VM of up to about 28 GiB. A Pod whose limits are larger can still
 outgrow its host cgroup once its guest fills.
 
-The provider places each instance on a host with room for its VM, and
-estimates the VM as the Pod's limits plus `guestMemoryOverheadMiB`. That
+The provider places each instance on a host with room for its VM, and estimates
+the VM as the Pod-level memory limit plus `guestMemoryOverheadMiB`. That
 defaults to 2048, kata-deploy's `default_memory` for `kata-clh`. With this
 installer, set it to the installer's `default_memory` in the provider's
 configuration, beside the `katars` runtime handler:

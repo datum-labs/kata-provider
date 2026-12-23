@@ -613,26 +613,34 @@ func decodeProjectName(encoded string) string {
 }
 
 // podResources returns the billed vCPU millicores and memory bytes: the
-// instance size the Kata guest is sized from. That size is the application
-// containers' limits; requests are overcommitted for scheduling and are only
-// a fallback when a limit is absent. Init containers are ignored. Every
-// application container carries the full instance size, so the largest is the
-// instance size.
+// instance size the Kata guest is sized from. Requests are overcommitted for
+// scheduling and are only a fallback when a limit is absent. Init containers
+// are ignored. The Pod-level limits are the instance size when the Pod has
+// them. Pods built without them give every application container the full
+// instance size, so the largest container is the instance size.
 func podResources(pod *core.Pod) (vcpuMilli, memoryBytes int64) {
 	for _, c := range pod.Spec.Containers {
-		cpu, ok := c.Resources.Limits[core.ResourceCPU]
-		if !ok || cpu.IsZero() {
-			cpu = c.Resources.Requests[core.ResourceCPU]
-		}
-		vcpuMilli = max(vcpuMilli, milliQuantity(cpu))
-
-		mem, ok := c.Resources.Limits[core.ResourceMemory]
-		if !ok || mem.IsZero() {
-			mem = c.Resources.Requests[core.ResourceMemory]
-		}
-		memoryBytes = max(memoryBytes, mem.Value())
+		vcpuMilli = max(vcpuMilli, milliQuantity(limitOrRequest(c.Resources, core.ResourceCPU)))
+		memory := limitOrRequest(c.Resources, core.ResourceMemory)
+		memoryBytes = max(memoryBytes, memory.Value())
+	}
+	if pod.Spec.Resources == nil {
+		return vcpuMilli, memoryBytes
+	}
+	if cpu := limitOrRequest(*pod.Spec.Resources, core.ResourceCPU); !cpu.IsZero() {
+		vcpuMilli = milliQuantity(cpu)
+	}
+	if memory := limitOrRequest(*pod.Spec.Resources, core.ResourceMemory); !memory.IsZero() {
+		memoryBytes = memory.Value()
 	}
 	return vcpuMilli, memoryBytes
+}
+
+func limitOrRequest(res core.ResourceRequirements, name core.ResourceName) resource.Quantity {
+	if limit, ok := res.Limits[name]; ok && !limit.IsZero() {
+		return limit
+	}
+	return res.Requests[name]
 }
 
 func milliQuantity(q resource.Quantity) int64 {

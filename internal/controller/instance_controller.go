@@ -303,68 +303,70 @@ func instanceTypeReaderFromClient(c client.Client) instanceTypeReader {
 	}
 }
 
-// resolveInstanceTypeSizing allocates the resource footprint Compute claims for
-// an instance across its containers. Complete explicit limits take precedence,
-// followed by complete instance requests, then the published or fallback tier.
-// Unspecified containers share the remaining budget instead of each receiving
-// the entire tier. The returned copy never changes the customer's Instance.
-func (r *InstanceReconciler) resolveInstanceTypeSizing(ctx context.Context, instance *computev1alpha.Instance) (*computev1alpha.Instance, error) {
+// resolveInstanceBudget resolves the resource footprint Compute claims quota
+// for, in the same order quota resolves it: the published InstanceType, then
+// the hardcoded catalog, then complete instance-level requests, then complete
+// container limits. A nil budget means none of these resolve, and the Pod
+// builder sizes each container on its own. Container limits never shrink a
+// resolved InstanceType, so the guest is always the size that was billed.
+func (r *InstanceReconciler) resolveInstanceBudget(ctx context.Context, instance *computev1alpha.Instance) (*instanceBudget, error) {
 	if instance.Spec.Runtime.Sandbox == nil || len(instance.Spec.Runtime.Sandbox.Containers) == 0 {
-		return instance, nil
-	}
-	if cpu, memory, ok := explicitInstanceBudget(instance); ok {
-		return allocateInstanceBudget(instance, cpu, memory)
+		return nil, nil
 	}
 
-	itName := instance.Spec.Runtime.Resources.InstanceType
+	cpu, memory, resolved, err := r.instanceTypeResources(ctx, instance.Spec.Runtime.Resources.InstanceType)
+	if err != nil {
+		return nil, err
+	}
+	if !resolved {
+		cpu, memory, resolved = explicitInstanceBudget(instance)
+	}
+	if !resolved {
+		return nil, nil
+	}
+
+	budget, err := newInstanceBudget(cpu, memory)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateExplicitLimits(instance, budget); err != nil {
+		return nil, err
+	}
+	return budget, nil
+}
+
+// instanceTypeResources reads the size of the named InstanceType from its
+// published object, falling back to the hardcoded catalog.
+func (r *InstanceReconciler) instanceTypeResources(ctx context.Context, itName string) (cpu, memory resource.Quantity, resolved bool, err error) {
 	if itName == "" {
-		return instance, nil
+		return cpu, memory, false, nil
 	}
 
-	var cpu resource.Quantity
-	var memory resource.Quantity
-	resolved := false
-
-	// The published InstanceType object, when the type is selected and the kind
-	// is served. Transient read failures propagate; a missing type falls through
-	// to the hardcoded catalog below.
+	// Transient read failures propagate, since quota already claimed against
+	// the published size. A missing type falls through to the hardcoded
+	// catalog.
 	typ, err := instanceTypeReaderFromClient(r.Client)(ctx, instancetype.Canonical(itName))
 	if err != nil {
-		return nil, fmt.Errorf("reading InstanceType %q: %w", itName, err)
+		return cpu, memory, false, fmt.Errorf("reading InstanceType %q: %w", itName, err)
 	}
-	if typ != nil {
-		// A type published with a zero dimension is invalid; fall through to the
-		// hardcoded catalog rather than size partially from it.
-		if !typ.Spec.Resources.CPU.IsZero() && !typ.Spec.Resources.Memory.IsZero() {
-			cpu = typ.Spec.Resources.CPU
-			memory = typ.Spec.Resources.Memory
-			resolved = true
-		}
+	// A type published with a zero dimension is invalid; fall through to the
+	// hardcoded catalog rather than size partially from it.
+	if typ != nil && !typ.Spec.Resources.CPU.IsZero() && !typ.Spec.Resources.Memory.IsZero() {
+		return typ.Spec.Resources.CPU, typ.Spec.Resources.Memory, true, nil
 	}
 
-	if !resolved {
-		if sizing, ok := instancetype.Lookup(itName); ok {
-			cpu = *resource.NewMilliQuantity(sizing.CPUMillicores, resource.DecimalSI)
-			memory = *resource.NewQuantity(sizing.MemoryMiB*1024*1024, resource.BinarySI)
-			resolved = true
-		}
+	if sizing, ok := instancetype.Lookup(itName); ok {
+		cpu = *resource.NewMilliQuantity(sizing.CPUMillicores, resource.DecimalSI)
+		memory = *resource.NewQuantity(sizing.MemoryMiB*1024*1024, resource.BinarySI)
+		return cpu, memory, true, nil
 	}
-
-	if !resolved {
-		return instance, nil
-	}
-
-	return allocateInstanceBudget(instance, cpu, memory)
+	return cpu, memory, false, nil
 }
 
 func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *computev1alpha.Instance) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
-	// Size the instance against the published InstanceType catalog before the
-	// shared translation builds the Pod. The deep copy stops the injection from
-	// reaching the object this reconcile is built from; podOptions and every
-	// later reference still see the customer's instance unchanged.
-	sized, err := r.resolveInstanceTypeSizing(ctx, instance)
+	budget, err := r.resolveInstanceBudget(ctx, instance)
 	if err != nil {
 		var allocation *allocationError
 		if errors.As(err, &allocation) {
@@ -375,7 +377,7 @@ func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *co
 		return ctrl.Result{}, fmt.Errorf("failed to size instance %s against the instance type catalog: %w", instance.Name, err)
 	}
 
-	desired, err := instancepod.BuildPod(sized, r.podOptions(sized))
+	desired, err := instancepod.BuildPod(instance, r.podOptions(instance))
 	if err != nil {
 		// A refused request fails identically on every retry. Changing it
 		// changes the instance spec, which triggers reconciliation again.
@@ -391,6 +393,9 @@ func (r *InstanceReconciler) reconcileInstance(ctx context.Context, instance *co
 	// Kata handler instead of to the shared-kernel default.
 	desired.Spec.RuntimeClassName = ptr.To(r.runtimeHandler())
 
+	if budget != nil {
+		applyInstanceBudget(&desired.Spec, instance, budget)
+	}
 	applyPodSecurityContext(&desired.Spec)
 	applyInstanceDNS(&desired.Spec, r.instanceDNS())
 	applyResourceOvercommit(&desired.Spec, r.CPURequestPercent, r.MemoryRequestPercent)
@@ -571,22 +576,70 @@ func applyInstanceDNS(spec *core.PodSpec, dns *core.PodDNSConfig) {
 	spec.DNSConfig = dns.DeepCopy()
 }
 
-// applyResourceOvercommit sets each container's requests to a percentage of
-// its limits, rounded up. Kata sizes the guest from the limits, so only
-// scheduling changes. Requests are set rather than removed because the API
-// server defaults a missing request to the limit.
+// applyResourceOvercommit sets requests to a percentage of limits, rounded up,
+// on the Pod and on each container that has its own limit. Kata sizes the
+// guest from the limits, so only scheduling changes. Requests are set rather
+// than removed because the API server defaults a missing request to the
+// limit.
 func applyResourceOvercommit(spec *core.PodSpec, cpuPercent, memoryPercent int) {
 	for i := range spec.Containers {
+		overcommitRequests(&spec.Containers[i].Resources, cpuPercent, memoryPercent)
+	}
+	if spec.Resources == nil || len(spec.Resources.Limits) == 0 {
+		return
+	}
+	overcommitRequests(spec.Resources, cpuPercent, memoryPercent)
+	for _, name := range []core.ResourceName{core.ResourceCPU, core.ResourceMemory} {
+		fitContainerRequests(spec, name)
+	}
+}
+
+func overcommitRequests(res *core.ResourceRequirements, cpuPercent, memoryPercent int) {
+	cpuLimit, hasCPU := res.Limits[core.ResourceCPU]
+	memoryLimit, hasMemory := res.Limits[core.ResourceMemory]
+	if !hasCPU && !hasMemory {
+		return
+	}
+	if res.Requests == nil {
+		res.Requests = core.ResourceList{}
+	}
+	if hasCPU && overcommits(cpuPercent) {
+		res.Requests[core.ResourceCPU] = *resource.NewMilliQuantity(percentOf(cpuLimit.MilliValue(), cpuPercent), resource.DecimalSI)
+	} else if _, ok := res.Requests[core.ResourceCPU]; hasCPU && !ok {
+		res.Requests[core.ResourceCPU] = cpuLimit.DeepCopy()
+	}
+	if hasMemory && overcommits(memoryPercent) {
+		res.Requests[core.ResourceMemory] = *resource.NewQuantity(percentOf(memoryLimit.Value(), memoryPercent), resource.BinarySI)
+	} else if _, ok := res.Requests[core.ResourceMemory]; hasMemory && !ok {
+		res.Requests[core.ResourceMemory] = memoryLimit.DeepCopy()
+	}
+}
+
+// fitContainerRequests keeps the containers' requests for name within the
+// Pod's, which the API server requires. Containers with their own limits can
+// ask for more than the Pod in total, for example when each request rounds up
+// or overcommit lowers only the Pod's. The Pod's request is what the
+// scheduler reserves and what the overcommit setting governs, so the container
+// requests are trimmed, in list order, rather than the Pod's raised. Inside
+// the guest a container request only weights containers against one another,
+// so trimming it never takes resources from the instance.
+func fitContainerRequests(spec *core.PodSpec, name core.ResourceName) {
+	podRequest, ok := spec.Resources.Requests[name]
+	if !ok {
+		return
+	}
+	remaining := podRequest.DeepCopy()
+	for i := range spec.Containers {
 		res := &spec.Containers[i].Resources
-		if res.Requests == nil {
-			res.Requests = core.ResourceList{}
+		request, ok := res.Requests[name]
+		if !ok {
+			continue
 		}
-		if limit, ok := res.Limits[core.ResourceCPU]; ok && overcommits(cpuPercent) {
-			res.Requests[core.ResourceCPU] = *resource.NewMilliQuantity(percentOf(limit.MilliValue(), cpuPercent), resource.DecimalSI)
+		if request.Cmp(remaining) > 0 {
+			request = remaining.DeepCopy()
+			res.Requests[name] = request
 		}
-		if limit, ok := res.Limits[core.ResourceMemory]; ok && overcommits(memoryPercent) {
-			res.Requests[core.ResourceMemory] = *resource.NewQuantity(percentOf(limit.Value(), memoryPercent), resource.BinarySI)
-		}
+		remaining.Sub(request)
 	}
 }
 
