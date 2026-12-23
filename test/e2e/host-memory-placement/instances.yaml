@@ -29,15 +29,12 @@ spec:
   runtime:
     class: general-purpose
     resources:
-      instanceType: datumcloud/d1-standard-2
+      instanceType: e2e-larger-than-every-host
     sandbox:
       containers:
         - name: app
           image: docker.io/library/busybox:1.36
           command: ["sh", "-c", "sleep 3600"]
-          resources:
-            limits:
-              memory: 64Ti
   networkInterfaces:
     - name: eth0
       network:

@@ -76,6 +76,24 @@ func TestGuestMemoryMiB(t *testing.T) {
 			want:     5*32*1024 + 2048,
 		},
 		{
+			name: "the Pod-level limit sizes the guest, not uncapped containers",
+			spec: core.PodSpec{
+				Resources:  &core.ResourceRequirements{Limits: core.ResourceList{core.ResourceMemory: resource.MustParse("32Gi")}},
+				Containers: []core.Container{{}, {}, {}, {}, {}},
+			},
+			overhead: 192,
+			want:     32*1024 + 192,
+		},
+		{
+			name: "a capped container does not add to the Pod-level limit",
+			spec: core.PodSpec{
+				Resources:  &core.ResourceRequirements{Limits: core.ResourceList{core.ResourceMemory: resource.MustParse("32Gi")}},
+				Containers: []core.Container{{Resources: limits("8Gi")}, {}},
+			},
+			overhead: 2048,
+			want:     32*1024 + 2048,
+		},
+		{
 			name:     "partial mebibyte rounds up",
 			spec:     core.PodSpec{Containers: []core.Container{{Resources: limits("1000k")}}},
 			overhead: 0,
@@ -240,6 +258,8 @@ func TestReconcile_PodRequiresAHostThatHoldsTheGuest(t *testing.T) {
 
 func TestReconcile_GuestLargerThanEveryHostIsReported(t *testing.T) {
 	instance := newTestInstance(func(instance *computev1alpha.Instance) {
+		// With no instance type, the container limits size the guest.
+		instance.Spec.Runtime.Resources.InstanceType = ""
 		instance.Spec.Runtime.Sandbox.Containers[0].Resources = &computev1alpha.ContainerResourceRequirements{
 			Limits: core.ResourceList{
 				core.ResourceCPU:    resource.MustParse("1"),
@@ -265,8 +285,11 @@ func TestReconcile_GuestLargerThanEveryHostIsReported(t *testing.T) {
 	}
 }
 
+// instanceWithMemory returns an instance sized by its container limits alone,
+// since an instance type would take precedence over them.
 func instanceWithMemory(memory string) *computev1alpha.Instance {
 	return newTestInstance(func(instance *computev1alpha.Instance) {
+		instance.Spec.Runtime.Resources.InstanceType = ""
 		instance.Spec.Runtime.Sandbox.Containers[0].Resources = &computev1alpha.ContainerResourceRequirements{
 			Limits: core.ResourceList{
 				core.ResourceCPU:    resource.MustParse("1"),

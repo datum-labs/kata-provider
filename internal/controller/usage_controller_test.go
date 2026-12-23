@@ -782,6 +782,42 @@ func TestPodResourcesUsesLimitsAndIgnoresInitContainers(t *testing.T) {
 	}
 }
 
+func TestPodResourcesBillsPodLevelLimits(t *testing.T) {
+	// Five uncapped containers and one capped one share a 16 CPU / 32 GiB
+	// instance.
+	pod := newManagedPod(func(p *core.Pod) {
+		p.Spec.Resources = &core.ResourceRequirements{
+			Requests: core.ResourceList{core.ResourceCPU: resource.MustParse("1600m"), core.ResourceMemory: resource.MustParse("16Gi")},
+			Limits:   core.ResourceList{core.ResourceCPU: resource.MustParse("16"), core.ResourceMemory: resource.MustParse("32Gi")},
+		}
+		p.Spec.Containers = []core.Container{
+			{Name: "media", Resources: core.ResourceRequirements{Limits: core.ResourceList{
+				core.ResourceCPU: resource.MustParse("4"), core.ResourceMemory: resource.MustParse("8Gi"),
+			}}},
+			{Name: "studio"}, {Name: "moq-relay"}, {Name: "srt-relay"}, {Name: "router"},
+		}
+	})
+	cpu, mem := podResources(pod)
+	if cpu != 16000 || mem != 32<<30 {
+		t.Fatalf("got cpu=%d mem=%d, want the Pod-level limits 16000/%d", cpu, mem, int64(32<<30))
+	}
+}
+
+func TestPodResourcesLegacyPodsBillTheLargestContainer(t *testing.T) {
+	// Pods built before Pod-level resources gave every container the whole
+	// instance.
+	full := core.ResourceRequirements{Limits: core.ResourceList{
+		core.ResourceCPU: resource.MustParse("2"), core.ResourceMemory: resource.MustParse("4Gi"),
+	}}
+	pod := newManagedPod(func(p *core.Pod) {
+		p.Spec.Containers = []core.Container{{Name: "app", Resources: full}, {Name: "sidecar", Resources: full}}
+	})
+	cpu, mem := podResources(pod)
+	if cpu != 2000 || mem != 4<<30 {
+		t.Fatalf("got cpu=%d mem=%d, want the largest container 2000/%d", cpu, mem, int64(4<<30))
+	}
+}
+
 func TestDecodeProjectName(t *testing.T) {
 	// Mirrors compute's projectClusterNameFromLabel cases.
 	tests := map[string]string{

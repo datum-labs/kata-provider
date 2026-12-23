@@ -1,6 +1,6 @@
 # Names datumcloud-d1-standard-2, which is NOT published as an InstanceType
 # object in this environment, and sets no container resources. The provider's
-# live read finds nothing, so the Pod's limits must come from the hardcoded
+# live read finds nothing, so the Pod-level limits must come from the hardcoded
 # catalog (1 vCPU / 2 GiB) — the same values compute's quota path claims. The
 # legacy slash name is what instances stored before the rename carry; the
 # catalog canonicalizes it before the lookup.

@@ -87,7 +87,15 @@ func guestMemoryOverheadMiB(cfg *config.KataProvider) int64 {
 	return defaultGuestMemoryOverheadMiB
 }
 
+// guestMemoryMiB estimates the Kata guest's memory. Kata sizes the guest from
+// the Pod-level memory limit when the Pod has one, and from the sum of the
+// container limits otherwise.
 func guestMemoryMiB(spec *core.PodSpec, overheadMiB int64) int64 {
+	if spec.Resources != nil {
+		if limit, ok := spec.Resources.Limits[core.ResourceMemory]; ok {
+			return (limit.Value()+mebibyte-1)/mebibyte + overheadMiB
+		}
+	}
 	var total int64
 	for _, container := range spec.Containers {
 		if limit, ok := container.Resources.Limits[core.ResourceMemory]; ok {
@@ -157,6 +165,6 @@ func (r *InstanceReconciler) guestExceedsEveryHost(ctx context.Context, guestMiB
 func guestTooLargeMessage(guestMiB, largestMiB int64) string {
 	return fmt.Sprintf(
 		"The instance needs %d MiB of memory, more than the %d MiB the largest host in its location can give it, so it cannot start. "+
-			"Lower its containers' memory limits so their sum fits.",
+			"Select a smaller instance type, or lower its containers' memory limits so their sum fits.",
 		guestMiB, largestMiB)
 }
