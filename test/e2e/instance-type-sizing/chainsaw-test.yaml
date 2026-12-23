@@ -12,10 +12,10 @@ spec:
 
     Like instance-realization, this only asserts what the provider writes on
     the downstream Pod spec, so it does not depend on the guest booting. The
-    Pod's container limits (and requests, which this provider keeps equal to
-    limits so the Pod lands in the guaranteed QoS class) are the footprint the
-    provider programs, and must equal what the compute controller claims quota
-    against:
+    Pod-level limits (and requests, which equal the limits when this provider
+    does not overcommit) are the footprint the provider programs, and must
+    equal what the compute controller claims quota against. A container that
+    states no resources carries none, so it can use the whole instance:
 
       - An Instance naming a published InstanceType is sized from that object,
         wherever it lives in the resolution order.
@@ -46,7 +46,7 @@ spec:
                 lifecycle:
                   phase: Active
         # The provider reads InstanceType back through its informer cache, and a
-        # Pod's limits are fixed when it is created. Give the watch event for
+        # Pod's resources are fixed when it is created. Give the watch event for
         # the type just published time to reach that cache, so the Instance
         # below is never sized before the provider can see the type.
         - sleep:
@@ -71,20 +71,22 @@ spec:
                   upstream.instance: e2e-published-type-instance
               spec:
                 runtimeClassName: ($values.runtimeClass)
+                resources:
+                  requests:
+                    cpu: "2"
+                    memory: 1Gi
+                  limits:
+                    cpu: "2"
+                    memory: 1Gi
                 containers:
                   - name: app
-                    resources:
-                      requests:
-                        cpu: "2"
-                        memory: 1Gi
-                      limits:
-                        cpu: "2"
-                        memory: 1Gi
+                    (resources.limits == null): true
+                    (resources.requests == null): true
 
     - name: an-unpublished-instancetype-falls-back-to-the-hardcoded-catalog
       description: |
         The instance names the catalog's baseline type with nothing published
-        under it, so the Pod's limits must come from the hardcoded catalog
+        under it, so the Pod-level limits must come from the hardcoded catalog
         (1 vCPU / 2 GiB) — the same values compute's quota path claims even
         when no InstanceType object has been projected into the cell.
       try:
@@ -101,12 +103,14 @@ spec:
                   upstream.instance: e2e-catalog-type-instance
               spec:
                 runtimeClassName: ($values.runtimeClass)
+                resources:
+                  requests:
+                    cpu: "1"
+                    memory: 2Gi
+                  limits:
+                    cpu: "1"
+                    memory: 2Gi
                 containers:
                   - name: app
-                    resources:
-                      requests:
-                        cpu: "1"
-                        memory: 2Gi
-                      limits:
-                        cpu: "1"
-                        memory: 2Gi
+                    (resources.limits == null): true
+                    (resources.requests == null): true

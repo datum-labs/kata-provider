@@ -6,10 +6,10 @@ metadata:
     tier: portable
 spec:
   description: |
-    Kata boots a guest at the summed memory limits of its containers, while
-    overcommit lets the scheduler see less. The provider labels each Kata node
-    with its total memory and requires a node whose label holds the guest. A
-    guest larger than every node is reported on the Instance and gets no Pod.
+    Kata boots a guest at the Pod-level memory limit, while overcommit lets
+    the scheduler see less. The provider labels each Kata node with its total
+    memory and requires a node whose label holds the guest. A guest larger
+    than every node is reported on the Instance and gets no Pod.
 
   template: true
 
@@ -77,6 +77,16 @@ spec:
               echo "the provider left the memory label at $current, want $memory" >&2
               exit 1
 
+    - name: publish-an-instancetype-larger-than-every-host
+      try:
+        - apply:
+            file: instance-type.yaml
+        # The provider reads InstanceType through its informer cache. An
+        # instance sized before the type reaches it would fall back to the
+        # catalog, which does not know the type.
+        - sleep:
+            duration: 5s
+
     - name: create-instances
       try:
         - apply:
@@ -120,6 +130,9 @@ spec:
                 (conditions[?type == 'Programmed'] | [0]):
                   status: "False"
                   reason: ConfigurationError
+                  # The host check refused it, not a limit outside the
+                  # instance's budget.
+                  (contains(message, 'the largest host')): true
         - error:
             resource:
               apiVersion: v1

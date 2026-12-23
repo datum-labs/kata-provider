@@ -1,5 +1,5 @@
 # Names the published InstanceType (instance-type.yaml) and sets no container
-# resources, so the Pod's limits can only come from that object.
+# resources, so the Pod-level limits can only come from that object.
 #
 # A provider claims on the runtime-class label. Compute stamps the label from
 # spec.runtime.class, so the test stamps it too.

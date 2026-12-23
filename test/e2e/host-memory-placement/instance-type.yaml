@@ -1,0 +1,16 @@
+# An instance type larger than any host. The instance type is what sizes the
+# guest, so a container limit alone cannot make an instance this large.
+#
+# InstanceType is clustered; only compute's CRDs are installed in this
+# environment, so the object is stored as written.
+apiVersion: compute.datumapis.com/v1alpha
+kind: InstanceType
+metadata:
+  name: e2e-larger-than-every-host
+spec:
+  displayName: e2e larger than every host
+  resources:
+    cpu: "1"
+    memory: 64Ti
+  lifecycle:
+    phase: Active

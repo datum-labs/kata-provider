@@ -14,9 +14,9 @@ spec:
     customer or an operator would notice if any of them were wrong:
 
       - The instance is realized with the customer's own image and with the
-        CPU and memory the instance type is sold at, requests equal to limits.
-        A request below the limit would let an instance burst past what quota
-        claimed and billing charged for.
+        CPU and memory the instance type is sold at, as Pod-level limits with
+        requests equal to them. A container that states no resources carries
+        none of its own, so it can use the whole instance.
       - It names the Kubernetes RuntimeClass the deployment configured, which
         is the single thing that decides whether the customer gets the
         isolation the class promised or a shared kernel. Nothing here falls
@@ -89,13 +89,17 @@ spec:
                       capabilities:
                         drop:
                           - ALL
-                    resources:
-                      requests:
-                        cpu: "1"
-                        memory: 2Gi
-                      limits:
-                        cpu: "1"
-                        memory: 2Gi
+                    # The instance's size is on the Pod, so the container
+                    # carries no limit of its own and can use all of it.
+                    (resources.limits == null): true
+                    (resources.requests == null): true
+                resources:
+                  requests:
+                    cpu: "1"
+                    memory: 2Gi
+                  limits:
+                    cpu: "1"
+                    memory: 2Gi
               status:
                 phase: Running
 
