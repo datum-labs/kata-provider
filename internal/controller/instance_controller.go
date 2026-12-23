@@ -375,6 +375,10 @@ type instancePod struct {
 	// Pod-level limits.
 	sized    bool
 	guestMiB int64
+	// refusal explains why the instance's resources cannot size a new Pod.
+	// It holds back only a Pod about to be created, so an instance already
+	// running keeps its Pod and its status.
+	refusal string
 }
 
 // planInstancePod builds and sizes the Pod for instance. A nil plan with a nil
@@ -383,15 +387,18 @@ type instancePod struct {
 func (r *InstanceReconciler) planInstancePod(ctx context.Context, instance *computev1alpha.Instance) (*instancePod, error) {
 	logger := log.FromContext(ctx)
 
+	var refusal string
 	budget, err := r.resolveInstanceBudget(ctx, instance)
 	if err != nil {
 		var allocation *allocationError
-		if errors.As(err, &allocation) {
-			message := "The instance cannot start as configured. " + asSentence(allocation.Error()) +
-				" Adjust container limits or select an instance type that fits all containers."
-			return nil, r.reportConfigurationError(ctx, instance, message)
+		if !errors.As(err, &allocation) {
+			return nil, fmt.Errorf("failed to size instance %s against the instance type catalog: %w", instance.Name, err)
 		}
-		return nil, fmt.Errorf("failed to size instance %s against the instance type catalog: %w", instance.Name, err)
+		// Limits can outgrow the instance after its Pod booted, for example
+		// when a published type shrinks. That Pod keeps the size it booted
+		// with, so the refusal waits until a Pod would be created.
+		refusal = "The instance cannot start as configured. " + asSentence(allocation.Error()) +
+			" Adjust container limits or select an instance type that fits all containers."
 	}
 
 	desired, err := instancepod.BuildPod(instance, r.podOptions(instance))
@@ -419,7 +426,7 @@ func (r *InstanceReconciler) planInstancePod(ctx context.Context, instance *comp
 	guestMiB := guestMemoryMiB(&desired.Spec, guestMemoryOverheadMiB(r.Config))
 	requireHostMemory(&desired.Spec, guestMiB)
 
-	return &instancePod{pod: desired, sized: budget != nil, guestMiB: guestMiB}, nil
+	return &instancePod{pod: desired, sized: budget != nil, guestMiB: guestMiB, refusal: refusal}, nil
 }
 
 // admitPod decides whether the planned Pod may be created or kept. It replaces
@@ -454,9 +461,16 @@ func (r *InstanceReconciler) admitPod(ctx context.Context, instance *computev1al
 			}
 			return ctrl.Result{RequeueAfter: time.Second}, true, nil
 		}
+		if plan.refusal != "" {
+			logger.Info("instance resources no longer fit its allocation; keeping the running Pod",
+				"instance", instance.Name, "reason", plan.refusal)
+		}
 	} else if !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, true, fmt.Errorf("failed to check instance pod %s for guest network policy: %w", instance.Name, err)
 	} else {
+		if plan.refusal != "" {
+			return ctrl.Result{}, true, r.reportConfigurationError(ctx, instance, plan.refusal)
+		}
 		if plan.sized {
 			if wait := r.podLevelResourcesBackoff(); wait > 0 {
 				return ctrl.Result{RequeueAfter: wait}, true, r.reportConfigurationError(ctx, instance, podLevelResourcesUnsupportedMessage)

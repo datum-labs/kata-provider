@@ -607,3 +607,68 @@ func TestReconcile_DroppedPodLevelResourcesSpareUnsizedInstances(t *testing.T) {
 		t.Fatal("an instance sized per container needs no Pod-level resources")
 	}
 }
+
+// Limits can outgrow an instance after its Pod booted, for example when a
+// published type shrinks. The running Pod keeps its size and the instance
+// keeps reporting from it; only a new Pod is refused.
+func TestReconcile_OverBudgetLimitsKeepARunningPod(t *testing.T) {
+	instance := newTestInstance(func(i *computev1alpha.Instance) {
+		i.Spec.Runtime.Sandbox.Containers = []computev1alpha.SandboxContainer{
+			sizingContainer("app", "1200m", ""), sizingContainer("sidecar", "", ""),
+		}
+	})
+	booted := core.ResourceList{core.ResourceCPU: resource.MustParse("1"), core.ResourceMemory: resource.MustParse("2Gi")}
+	existing := &core.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              testInstanceName,
+			Namespace:         testInstanceNamespace,
+			CreationTimestamp: metav1.Now(),
+			Labels:            map[string]string{managedByLabel: managedByValue, instanceLabel: testInstanceName},
+		},
+		Spec: core.PodSpec{
+			SecurityContext: &core.PodSecurityContext{Sysctls: append([]core.Sysctl(nil), guestDADSysctls...)},
+			Resources:       &core.ResourceRequirements{Limits: booted.DeepCopy(), Requests: booted.DeepCopy()},
+			Containers: []core.Container{
+				{Name: "app", Image: "ghcr.io/example/app:latest"},
+				{Name: "sidecar", Image: "ghcr.io/example/sidecar:latest"},
+			},
+		},
+		Status: core.PodStatus{Phase: core.PodRunning},
+	}
+	before := existing.Spec.DeepCopy()
+	r, c := newReconciler(t, nil, instance, existing)
+
+	if _, err := r.Reconcile(context.Background(), instanceRequest()); err != nil {
+		t.Fatal(err)
+	}
+	pod, found := getPod(t, c)
+	if !found {
+		t.Fatal("the running Pod was removed")
+	}
+	if !reflect.DeepEqual(pod.Spec, *before) {
+		t.Errorf("the running Pod's spec changed: %+v", pod.Spec)
+	}
+	for _, conditionType := range []string{computev1alpha.InstanceProgrammed, computev1alpha.InstanceAvailable} {
+		condition := apimeta.FindStatusCondition(getInstance(t, c).Status.Conditions, conditionType)
+		if condition == nil || condition.Status != metav1.ConditionTrue {
+			t.Errorf("%s = %+v, want True from the running Pod", conditionType, condition)
+		}
+	}
+
+	// Once the Pod is gone, the next one would be built from limits the
+	// instance cannot hold, so it is refused.
+	if err := c.Delete(context.Background(), pod); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), instanceRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := getPod(t, c); found {
+		t.Fatal("a Pod was created from limits the instance cannot hold")
+	}
+	condition := apimeta.FindStatusCondition(getInstance(t, c).Status.Conditions, computev1alpha.InstanceProgrammed)
+	if condition == nil || condition.Reason != computev1alpha.InstanceProgrammedReasonConfigurationError ||
+		!strings.Contains(condition.Message, "add up to more") {
+		t.Fatalf("Programmed = %+v, want a ConfigurationError for the new Pod", condition)
+	}
+}
