@@ -71,6 +71,11 @@ var Capabilities = runtimeclass.Capabilities{
 		// SIGTERM to the container process inside the guest and kills it once
 		// the Pod's grace period ends.
 		runtimeclass.FeatureGracefulTermination,
+
+		// The Pod carries the instance type as Pod-level limits, which size
+		// the guest, so a container's own limit caps only that container and
+		// the instance keeps the whole type it is billed for.
+		runtimeclass.FeatureContainerResourceLimits,
 	},
 	GrantableCapabilities: linuxCapabilities,
 	SupportedSysctls:      supportedSysctls,

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	core "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/yaml"
 
@@ -39,6 +41,8 @@ func TestCapabilities(t *testing.T) {
 		{runtimeclass.FeatureSandboxSysctls, true, "the kubelet applies an exact allowlist inside the guest network namespace"},
 		{runtimeclass.FeatureExec, true, "the kubelet's exec reaches into the guest through the Kata agent"},
 		{runtimeclass.FeatureExecTerminal, true, "the container runtime allocates a pseudo-terminal for the exec"},
+		{runtimeclass.FeatureGracefulTermination, true, "the Kata agent signals the container and waits out the grace period"},
+		{runtimeclass.FeatureContainerResourceLimits, true, "a container limit caps that container inside the Pod-level instance size"},
 		{runtimeclass.FeatureVirtualMachineRuntime, false, "the guest kernel and image are platform-owned"},
 		{runtimeclass.FeatureDiskVolumes, false, "no cell serving this class runs a storage integration yet"},
 		{runtimeclass.FeatureDeviceVolumeAttachments, false, "a raw device attachment presupposes a disk"},
@@ -65,6 +69,14 @@ func TestCapabilities_UnsupportedRequestsAreRejected(t *testing.T) {
 		{
 			name: "an ordinary container instance is accepted",
 			spec: newTestInstance().Spec,
+		},
+		{
+			name: "a container that caps its own resources is accepted",
+			spec: newTestInstance(func(i *computev1alpha.Instance) {
+				i.Spec.Runtime.Sandbox.Containers[0].Resources = &computev1alpha.ContainerResourceRequirements{
+					Limits: core.ResourceList{core.ResourceCPU: resource.MustParse("500m")},
+				}
+			}).Spec,
 		},
 		{
 			name: "a disk-backed volume is refused",
@@ -127,6 +139,21 @@ func TestCapabilities_MatchRegisteredClass(t *testing.T) {
 	}
 	if compiled, published := normalizedSysctls(Capabilities.SupportedSysctls), normalizedSysctls(registered.SupportedSysctls); !reflect.DeepEqual(compiled, published) {
 		t.Errorf("registered supported sysctls = %#v, compiled = %#v", published, compiled)
+	}
+}
+
+// TestCapabilities_ServesEveryPublishedFeature fails when the registered class
+// promises a feature the provider does not declare. Compute would admit an
+// instance using it, and the provider would then refuse to build its Pod.
+func TestCapabilities_ServesEveryPublishedFeature(t *testing.T) {
+	registered := runtimeclass.CapabilitiesFrom(readRegisteredClass(t))
+	for _, feature := range registered.Features {
+		if !Capabilities.Supports(feature) {
+			t.Errorf("the registered class publishes %s, which the provider does not declare", feature)
+		}
+	}
+	if !registered.Supports(runtimeclass.FeatureContainerResourceLimits) {
+		t.Errorf("the registered class does not publish %s", runtimeclass.FeatureContainerResourceLimits)
 	}
 }
 

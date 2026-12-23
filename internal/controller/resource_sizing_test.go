@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	computev1alpha "go.datum.net/compute/api/v1alpha"
+	"go.datum.net/compute/pkg/instancepod"
 	"go.datum.net/compute/pkg/instancetype"
 
 	"go.datum.net/kata-provider/internal/config"
@@ -671,4 +672,36 @@ func TestReconcile_OverBudgetLimitsKeepARunningPod(t *testing.T) {
 		!strings.Contains(condition.Message, "add up to more") {
 		t.Fatalf("Programmed = %+v, want a ConfigurationError for the new Pod", condition)
 	}
+}
+
+// The shared Pod builder refuses container limits on a class that does not
+// declare containerResourceLimits, so this proves the class declares it and
+// the capped container is built within the instance type.
+func TestReconcile_CappedContainerBuildsWithinTheInstanceType(t *testing.T) {
+	instance := newTestInstance(func(i *computev1alpha.Instance) {
+		i.Spec.Runtime.Resources.InstanceType = instancetype.D1Standard2
+		i.Spec.Runtime.Sandbox.Containers = []computev1alpha.SandboxContainer{
+			sizingContainer("app", "", ""), sizingContainer("sidecar", "500m", "512Mi"),
+		}
+	})
+	r, c := newReconciler(t, nil, instance)
+	if _, err := instancepod.BuildPod(instance, r.podOptions(instance)); err != nil {
+		t.Fatalf("the Pod builder refused a capped container: %v", err)
+	}
+	if _, err := r.Reconcile(context.Background(), instanceRequest()); err != nil {
+		t.Fatal(err)
+	}
+	pod, found := getPod(t, c)
+	if !found {
+		t.Fatalf("no Pod; Programmed = %+v", apimeta.FindStatusCondition(getInstance(t, c).Status.Conditions, computev1alpha.InstanceProgrammed))
+	}
+	assertLimitEqual(t, pod.Spec.Resources.Limits, core.ResourceCPU, resource.MustParse("1"))
+	assertLimitEqual(t, pod.Spec.Resources.Limits, core.ResourceMemory, resource.MustParse("2Gi"))
+	app, sidecar := pod.Spec.Containers[0], pod.Spec.Containers[1]
+	if len(app.Resources.Limits) != 0 || len(app.Resources.Requests) != 0 {
+		t.Errorf("uncapped container carries resources %+v, want none", app.Resources)
+	}
+	assertLimitEqual(t, sidecar.Resources.Limits, core.ResourceCPU, resource.MustParse("500m"))
+	assertLimitEqual(t, sidecar.Resources.Limits, core.ResourceMemory, resource.MustParse("512Mi"))
+	assertPodResourcesAdmissible(t, &pod.Spec)
 }
