@@ -14,17 +14,17 @@ FROM alpine:3.22 AS artifacts
 
 # Pin the release and its checksum together. The tarball is served from a
 # mutable release page, so the digest is what makes the build reproducible.
-ARG KATA_VERSION=3.32.0
-ARG KATA_TARBALL_SHA256=1449ecea50bd91fa73a94648db195d18950fe869ba4b1f12d05f55f1fa7c1b01
+ARG KATA_VERSION=4.5.0
+ARG KATA_TARBALL_SHA256=959bbddf993cfb1d6ea2be6f1247f580d0ce6a27e6e1f63a9622b0cb751e10ad
 # Each file as published by the Kata project. Checking them after extraction
 # fails the build if the tarball layout changes. The kernel and image are the
 # files the release's vmlinux.container and kata-containers.img links point at.
-ARG KATA_SHIM_SHA256=d7dae95f54cce158edc42e2de167712ab4dee3b64858a53a4e084cf851f5cb19
-ARG KATA_CLH_SHA256=942917e611cdde4209a155a4b39340d2a24bcf5684190569d179a521fe779569
-ARG KATA_KERNEL=vmlinux-6.18.35-197
-ARG KATA_KERNEL_SHA256=43701715ae2885f936bbe5c66a2de7c14dc51de7d19412d04833e4bbcf205bd0
-ARG KATA_IMAGE=kata-ubuntu-noble.image
-ARG KATA_IMAGE_SHA256=e9548ff64f51c120791d3a2d1a81ebfd275df2bf0737368bd3e6381a6e967855
+ARG KATA_SHIM_SHA256=a0dd8535230571aecbd87178946b72c68ed7df4b5f98a4decd6a9630e2b267c7
+ARG KATA_CLH_SHA256=974c496f604a67b0cb521d4560ebfb9a262a08b5b7e38eb03b6389b56476f21e
+ARG KATA_KERNEL=vmlinux-6.18.62-216
+ARG KATA_KERNEL_SHA256=7556d75e571de7b40dfb4ab61929d7cd83516ad0994ad94eb8230962688764d6
+ARG KATA_IMAGE=kata-ubuntu-resolute.image
+ARG KATA_IMAGE_SHA256=a8eb71c4db3cf29aaeeb4812791aa10370dd7a859aecb87c6dd271bbd84cadf4
 
 RUN apk add --no-cache curl tar zstd
 
