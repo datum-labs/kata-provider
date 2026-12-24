@@ -421,6 +421,7 @@ func (r *InstanceReconciler) planInstancePod(ctx context.Context, instance *comp
 		applyInstanceBudget(&desired.Spec, instance, budget)
 	}
 	applyPodSecurityContext(&desired.Spec)
+	isolateSharedConfigVolumes(&desired.Spec)
 	applyInstanceDNS(&desired.Spec, r.instanceDNS())
 	applyResourceOvercommit(&desired.Spec, r.CPURequestPercent, r.MemoryRequestPercent)
 	guestMiB := guestMemoryMiB(&desired.Spec, guestMemoryOverheadMiB(r.Config))
